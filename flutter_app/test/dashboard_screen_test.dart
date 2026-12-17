@@ -6,9 +6,15 @@ import 'package:hood_seek/app.dart';
 import 'package:hood_seek/audio/clip_player.dart';
 import 'package:hood_seek/brand.dart';
 import 'package:hood_seek/data/core_state.dart';
+import 'package:hood_seek/data/hood_care.dart';
+// 대시보드와 같은 조건부 import — 분석기와 시험 실행이 대시보드와 같은 HoodCareStore 타입을 본다.
+import 'package:hood_seek/data/hood_care_store_stub.dart'
+    if (dart.library.io) 'package:hood_seek/data/hood_care_store.dart';
 import 'package:hood_seek/data/kitchen_feed.dart';
 import 'package:hood_seek/data/ui_command.dart';
+import 'package:hood_seek/screens/dashboard_screen.dart';
 import 'package:hood_seek/screens/home_view.dart';
+import 'package:hood_seek/screens/hood_care_card.dart';
 import 'package:hood_seek/screens/overlays.dart';
 import 'package:hood_seek/widgets/hs.dart';
 
@@ -61,6 +67,48 @@ class _Clips implements ClipPlayer {
 
   @override
   void play(String clip) => played.add(clip);
+}
+
+/// 파일 대신 메모리로 읽고 쓰는 후드 케어 저장소 (#264). 저장한 JSON을 순서대로 모은다.
+class _CareStore extends HoodCareStore {
+  _CareStore(this.care) : super('unused');
+
+  final HoodCare care;
+  final saved = <Map<String, Object?>>[];
+
+  @override
+  Future<(HoodCare, String?)> load() async => (care, null);
+
+  @override
+  Future<bool> save(HoodCare care) async {
+    saved.add(care.toJson());
+    return true;
+  }
+}
+
+/// 후드 케어 청소 알림. 오른쪽 창([SideAlert])을 같이 쓰므로 제목으로 찾는다.
+final _careAlert = find.text('후드를 청소해 주세요');
+
+/// 청소 권장 기준을 막 넘긴 누적(60.4 단·시간, 마지막 청소 10/26).
+HoodCare _dueCare({DateTime? snoozedAt}) => HoodCare(
+    levelSeconds: 217440,
+    cleanedAt: DateTime(2026, 10, 26, 9),
+    snoozedAt: snoozedAt);
+
+/// [care]를 읽은 대시보드를 띄우고 시작 화면(1.5 s)을 넘긴다. 첫 state부터 1.6 s가 지난 때다.
+Future<(DemoKitchenFeed, _CareStore)> _startCare(
+    WidgetTester tester, HoodCare care,
+    {String id = 'idle', ClipPlayer clips = const SilentClipPlayer()}) async {
+  tester.view.physicalSize = const Size(1920, 1200);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final feed = DemoKitchenFeed(initial: _scenario(id));
+  final store = _CareStore(care);
+  await tester.pumpWidget(MaterialApp(
+      home: DashboardScreen(feed: feed, clips: clips, careStore: store)));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 1600));
+  return (feed, store);
 }
 
 class _FailedSendFeed extends DemoKitchenFeed {
@@ -641,7 +689,7 @@ void main() {
         clips: clips);
     await _play(tester, feed, _scenario('voice'));
     expect(clips.played, ['APP_START', 'results/RESULT_FAN_2']);
-    // 같은 결과가 다시 와도 새 요청으로 보지 않는다(계약에 요청 ID 없음).
+    // 건별 번호(voice.count)가 같은 state가 다시 오면 새 요청으로 보지 않는다.
     await _play(tester, feed, _scenario('voice'));
     expect(clips.played, ['APP_START', 'results/RESULT_FAN_2']);
 
@@ -652,12 +700,41 @@ void main() {
       'last_intent': 'FAN_SET',
       'value': 3,
       'accepted': true,
-      'reason': null
+      'reason': null,
+      'count': 3
     };
     p['fan'] = {'level': 3, 'min': 1, 'requested': 3, 'ack': true};
     p['alert'] = 'WARNING';
     await _play(tester, feed, CoreState.fromJson(warned));
     expect(clips.played, ['APP_START', 'results/RESULT_FAN_2', 'WARNING']);
+  });
+
+  testWidgets('같은 음성 결과라도 건별 번호(voice.count)가 다르면 결과 안내를 다시 낸다 (v5)',
+      (tester) async {
+    final clips = _Clips();
+    final feed = await _start(
+        tester, DemoKitchenFeed(initial: _scenario('low')),
+        clips: clips);
+    await _play(tester, feed, _scenario('voice'));
+    final again = _scenario('voice').toJson();
+    final voice = (again['p']! as Map)['voice'] as Map<String, Object?>;
+    voice['count'] = (voice['count'] as int) + 1;
+    await _play(tester, feed, CoreState.fromJson(again));
+    const fan2 = 'results/RESULT_FAN_2';
+    expect(clips.played, ['APP_START', fan2, fan2]);
+  });
+
+  testWidgets('옛 Core(state v4, 번호 없음)는 내용으로 비교해 같은 결과면 안내 한 번',
+      (tester) async {
+    final clips = _Clips();
+    final feed = await _start(
+        tester, DemoKitchenFeed(initial: _scenario('low')),
+        clips: clips);
+    final old = _scenario('voice').toJson()..['v'] = 4;
+    ((old['p']! as Map)['voice'] as Map).remove('count');
+    await _play(tester, feed, CoreState.fromJson(old));
+    await _play(tester, feed, CoreState.fromJson(old));
+    expect(clips.played, ['APP_START', 'results/RESULT_FAN_2']);
   });
 
   testWidgets('NO_INTENT 새 결과에만 미지원 음성 한 번, 경고·다른 거부는 생략', (tester) async {
@@ -671,7 +748,8 @@ void main() {
       'last_intent': 'NONE',
       'value': null,
       'accepted': false,
-      'reason': 'NO_INTENT'
+      'reason': 'NO_INTENT',
+      'count': 1
     };
     await _play(tester, feed, CoreState.fromJson(json));
     await _play(tester, feed, CoreState.fromJson(json));
@@ -680,7 +758,8 @@ void main() {
       'last_intent': 'IND_ON',
       'value': null,
       'accepted': false,
-      'reason': 'LOCKED'
+      'reason': 'LOCKED',
+      'count': 2
     };
     await _play(tester, feed, CoreState.fromJson(json));
     expect(clips.played, ['APP_START', 'results/RESULT_UNSUPPORTED']);
@@ -688,7 +767,8 @@ void main() {
       'last_intent': 'NONE',
       'value': null,
       'accepted': false,
-      'reason': 'NO_INTENT'
+      'reason': 'NO_INTENT',
+      'count': 3
     };
     p['alert'] = 'WARNING';
     await _play(tester, feed, CoreState.fromJson(json));
@@ -707,7 +787,8 @@ void main() {
       'last_intent': 'IND_SET',
       'value': 2,
       'accepted': true,
-      'reason': null
+      'reason': null,
+      'count': 1
     };
     p['induction'] = {'level': 1, 'allowed_on': true, 'ack': true};
     await _play(tester, feed, CoreState.fromJson(json));
@@ -725,6 +806,7 @@ void main() {
       'value': null,
       'accepted': false,
       'reason': 'LOCKED',
+      'count': 1,
     };
 
     await _play(tester, feed, CoreState.fromJson(json));
@@ -962,5 +1044,271 @@ void main() {
     expect(clips.played, ['APP_START', 'OFFLINE']);
     await tester.pump(const Duration(seconds: 20));
     expect(clips.played, ['APP_START', 'OFFLINE']);
+  });
+
+  group('후드 케어 청소 알림 (#264)', () {
+    testWidgets('100%를 넘고 조용한 채 10 s가 지나야 오른쪽 창으로 뜬다. 안내 음성 한 번, 바깥을 눌러도 안 닫힘',
+        (tester) async {
+      final clips = _Clips();
+      await _startCare(tester, _dueCare(), clips: clips);
+      expect(_careAlert, findsNothing);
+      await tester.pump(const Duration(seconds: 8)); // 첫 state부터 9.6 s
+      expect(_careAlert, findsNothing);
+      await tester.pump(const Duration(milliseconds: 900));
+      expect(_careAlert, findsOneWidget);
+      for (final text in [
+        '후드를 청소해 주세요',
+        '청소를 권장할 만큼 후드를 사용했어요.\n필터에 기름때가 쌓이면 환기가 약해질 수 있어요.',
+        '청소 권장 100%',
+        '마지막 청소 10월 26일',
+        '일주일 뒤 알림',
+        '청소했어요',
+      ]) {
+        expect(find.text(text), findsOneWidget, reason: text);
+      }
+      // 사용자 화면의 알림에는 「단·시간」을 쓰지 않는다 (#273).
+      expect(find.textContaining('단·시간'), findsNothing);
+      // 가운데 창은 위험 전용이다. 반려동물 잠금·부재 경고와 같은 오른쪽 창을 무채색으로 쓰고 소리도 없다.
+      expect(find.byType(CenterAlert), findsNothing);
+      final panel = tester.widget<SideAlert>(find.byType(SideAlert));
+      expect((panel.tone, panel.closeLabel), (Tone.idle, '일주일 뒤 알림'));
+      expect(find.byType(HoodIcon), findsOneWidget);
+      // 주 버튼이 위, 미루기가 아래 (기존 오른쪽 창과 같은 순서).
+      expect(tester.getTopLeft(find.text('청소했어요')).dy,
+          lessThan(tester.getTopLeft(find.text('일주일 뒤 알림')).dy));
+      // 경고음은 없고, 뜰 때 안내 음성(안내음 경로)만 한 번 낸다.
+      expect(clips.played, ['APP_START', 'results/CARE_CLEAN']);
+      await tester.tapAt(const Offset(120, 700));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_careAlert, findsOneWidget);
+      await tester.pump(const Duration(seconds: 30));
+      expect(clips.played, ['APP_START', 'results/CARE_CLEAN'],
+          reason: '떠 있는 동안 반복 안 함');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('안내 음성은 알림 조건이 풀렸다가 다시 뜰 때만 또 낸다', (tester) async {
+      final clips = _Clips();
+      final (feed, _) = await _startCare(tester, _dueCare(), clips: clips);
+      await tester.pump(const Duration(seconds: 9));
+      expect(clips.played, ['APP_START', 'results/CARE_CLEAN']);
+      // 조리를 시작했다가 끄면 조용해진 뒤 10 s에 다시 뜨고 한 번 더 낸다.
+      await _play(tester, feed, _scenario('low'));
+      expect(_careAlert, findsNothing);
+      await _play(tester, feed, _scenario('idle'));
+      await tester.pump(const Duration(seconds: 9));
+      expect(clips.played, ['APP_START', 'results/CARE_CLEAN']);
+      await tester.pump(const Duration(seconds: 1));
+      expect(_careAlert, findsOneWidget);
+      expect(clips.played,
+          ['APP_START', 'results/CARE_CLEAN', 'results/CARE_CLEAN']);
+      // 「일주일 뒤 알림」으로 닫으면 더 내지 않는다.
+      await _tap(tester, find.text('일주일 뒤 알림'));
+      await tester.pump(const Duration(seconds: 15));
+      expect(clips.played,
+          ['APP_START', 'results/CARE_CLEAN', 'results/CARE_CLEAN']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('100% 미만이면 뜨지 않는다', (tester) async {
+      await _startCare(
+          tester, HoodCare(levelSeconds: cleanAfterLevelSeconds - 100));
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing);
+    });
+
+    testWidgets('청소한 적이 없으면 「청소 기록 없음」 칩', (tester) async {
+      await _startCare(tester, HoodCare(levelSeconds: 259200));
+      await tester.pump(const Duration(seconds: 12));
+      expect(find.text('청소 권장 120%'), findsOneWidget);
+      expect(find.text('청소 기록 없음'), findsOneWidget);
+    });
+
+    testWidgets('조리 중·잠금 중·안전 경고 중·연결 끊김에는 안 뜨고, 조용해진 뒤 10 s에 뜬다',
+        (tester) async {
+      final (feed, _) = await _startCare(tester, _dueCare(), id: 'low');
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing, reason: '조리 중');
+
+      await _play(tester, feed, _scenario('cat-lock'));
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing, reason: '반려동물 잠금');
+      // 경고 창을 닫아도 잠금이 남아 있는 동안은 안 뜬다.
+      await _tap(tester, find.widgetWithText(HsButton, '확인'));
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing, reason: '닫은 반려동물 잠금');
+
+      await _play(tester, feed, _scenario('fire'));
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing, reason: '화재 위험');
+      expect(find.byType(CenterAlert), findsOneWidget);
+
+      // 잠금이 풀린 직후에는 복구 안내가 먼저다 — 10 s 뒤에 띄운다.
+      await _play(tester, feed, _scenario('idle'));
+      expect(find.text('확인했어요 · 인덕션을 다시 쓸 수 있어요'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 9));
+      expect(_careAlert, findsNothing, reason: '풀린 직후');
+      await tester.pump(const Duration(seconds: 1));
+      expect(_careAlert, findsOneWidget);
+
+      // 떠 있다가도 안전 경고가 오면 그쪽만 그린다.
+      await _play(tester, feed, _scenario('absent'));
+      expect(_careAlert, findsNothing, reason: '자리 비움 경고');
+      expect(find.byType(SideAlert), findsOneWidget);
+
+      await _play(tester, feed, _scenario('idle'));
+      await tester.pump(const Duration(seconds: 11));
+      expect(_careAlert, findsOneWidget);
+      feed.silence();
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.text('연결 끊김'), findsWidgets);
+      expect(_careAlert, findsNothing, reason: '연결 끊김');
+      await _play(tester, feed, _scenario('idle'));
+      await tester.pump(const Duration(seconds: 9));
+      expect(_careAlert, findsNothing, reason: '다시 연결된 직후');
+      await tester.pump(const Duration(seconds: 1));
+      expect(_careAlert, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('기기 시트가 열려 있으면 그 뒤 순서다 — 시트를 닫으면 뜬다', (tester) async {
+      final clips = _Clips();
+      await _startCare(tester, _dueCare(), clips: clips);
+      await _tap(tester, find.text('기기'));
+      await tester.pump(const Duration(seconds: 12));
+      expect(find.byType(DeviceSheet), findsOneWidget);
+      expect(_careAlert, findsNothing);
+      await _tap(tester, find.byType(CloseCircle));
+      expect(find.byType(DeviceSheet), findsNothing);
+      expect(_careAlert, findsOneWidget);
+      expect(clips.played, ['APP_START', 'results/CARE_CLEAN'],
+          reason: '시트에 가려져 있던 동안은 내지 않고, 보일 때 한 번');
+    });
+
+    testWidgets('「일주일 뒤 알림」: 닫히고 미룬 시각을 저장한다. 기록 탭에 후드 그림 줄과 「후드 케어」 필터',
+        (tester) async {
+      final (_, store) = await _startCare(tester, _dueCare());
+      await tester.pump(const Duration(seconds: 9));
+      expect(store.saved, isEmpty);
+      final before = DateTime.now();
+      await _tap(tester, find.text('일주일 뒤 알림'));
+      expect(_careAlert, findsNothing);
+      final at = DateTime.parse(store.saved.last['snoozed_at']! as String);
+      expect(at.isBefore(before), isFalse);
+      expect(at.isAfter(DateTime.now()), isFalse);
+      expect(store.saved.last['level_seconds'], 217440);
+      await tester.pump(const Duration(seconds: 15));
+      expect(_careAlert, findsNothing);
+
+      await _tap(tester, find.text('기록'));
+      final again = at.toLocal().add(snoozeFor);
+      expect(find.text('후드 청소 알림'), findsOneWidget);
+      expect(find.text('${again.month}/${again.day}에 다시 알림'), findsOneWidget);
+      // 이미 100%를 넘은 파일을 읽은 경우에는 「도달」 줄을 남기지 않는다.
+      expect(find.text('후드 청소 권장 시점 도달'), findsNothing);
+      expect(find.byType(HoodIcon), findsOneWidget);
+      expect(find.textContaining('모니터링 시작'), findsOneWidget);
+      await _tap(tester, find.widgetWithText(TextButton, '후드 케어'));
+      expect(find.textContaining('모니터링 시작'), findsNothing);
+      expect(find.text('후드 청소 알림'), findsOneWidget);
+
+      // 미룬 동안에도 카드의 「청소했어요」(100% 이상이라 검정)는 같은 확인 창을 연다.
+      await _tap(tester, find.widgetWithText(HsButton, '청소했어요'));
+      expect(find.byType(CleanDialog), findsOneWidget);
+      await _tap(tester, find.text('청소 완료'));
+      expect(find.byType(CleanDialog), findsNothing);
+      expect(find.text('후드 청소 완료'), findsOneWidget);
+      expect(find.text('0%부터 다시 셈'), findsOneWidget);
+      expect(find.text('청소를 기록했어요 · 0%부터 다시 셀게요'), findsOneWidget);
+      expect(store.saved.last['level_seconds'], 0);
+      expect(store.saved.last.containsKey('snoozed_at'), isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final (name, offset, trailing) in [
+      ('7일이 지나면', -const Duration(days: 7, minutes: 1), '미룬 지 7일'),
+      ('시계가 뒤로 가면', const Duration(days: 1), '다시 알림'),
+    ]) {
+      testWidgets('미룬 뒤 $name 다시 뜨고, 그때 한 번만 기록하고 미룸을 지운다', (tester) async {
+        final (_, store) = await _startCare(
+            tester, _dueCare(snoozedAt: DateTime.now().add(offset)));
+        await tester.pump(const Duration(seconds: 9));
+        expect(_careAlert, findsOneWidget);
+        expect(store.saved.last.containsKey('snoozed_at'), isFalse);
+        await tester.pump(const Duration(seconds: 5));
+        // 알림이 떠 있는 동안에는 뒤 화면을 누를 수 없어, 미룬 뒤 기록 탭에서 본다.
+        await _tap(tester, find.text('일주일 뒤 알림'));
+        await _tap(tester, find.text('기록'));
+        expect(find.text(trailing), findsOneWidget);
+        expect(find.text('후드 청소 알림'), findsNWidgets(2)); // 다시 뜸 + 방금 미룸
+      });
+    }
+
+    testWidgets('미룬 지 7일이 안 됐으면 뜨지 않는다', (tester) async {
+      final (_, store) = await _startCare(
+          tester,
+          _dueCare(
+              snoozedAt: DateTime.now().subtract(const Duration(days: 6))));
+      await tester.pump(const Duration(seconds: 15));
+      expect(_careAlert, findsNothing);
+      expect(store.saved, isEmpty);
+    });
+
+    testWidgets('「청소했어요」 → 확인 창: 「취소」면 알림으로, 「청소 완료」면 0%·토스트·기록',
+        (tester) async {
+      final (_, store) = await _startCare(tester, _dueCare());
+      await tester.pump(const Duration(seconds: 9));
+      await _tap(tester, find.text('청소했어요'));
+      expect(find.text('후드를 청소하셨나요?'), findsOneWidget);
+      expect(find.text('누적을 0으로 되돌릴까요?'), findsNothing);
+      await _tap(tester, find.text('취소'));
+      expect(find.byType(CleanDialog), findsNothing);
+      expect(_careAlert, findsOneWidget);
+      expect(store.saved, isEmpty);
+
+      await _tap(tester, find.text('청소했어요'));
+      await _tap(tester, find.text('청소 완료'));
+      expect(find.byType(CleanDialog), findsNothing);
+      expect(_careAlert, findsNothing);
+      expect(find.text('청소를 기록했어요 · 0%부터 다시 셀게요'), findsOneWidget);
+      expect(store.saved.last['level_seconds'], 0);
+      expect(store.saved.last['cleaned_at'], isNotNull);
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing);
+      await _tap(tester, find.text('기록'));
+      expect(find.text('후드 청소 완료'), findsOneWidget);
+      expect(find.text('0%부터 다시 셈'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('청소 확인 창이 열려 있어도 안전 경고가 오면 닫고 경고를 보인다', (tester) async {
+      final (feed, store) = await _startCare(tester, _dueCare());
+      await tester.pump(const Duration(seconds: 9));
+      await _tap(tester, find.text('청소했어요'));
+      expect(find.byType(CleanDialog), findsOneWidget);
+      // 뒤따르는 state 없이 경고 state 하나로 닫히는지 본다. 닫히는 전환(150 ms)이 끝날 만큼만 넘긴다.
+      feed.play(_scenario('fire'));
+      feed.silence();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(CleanDialog), findsNothing);
+      expect(find.byType(CenterAlert), findsOneWidget);
+      expect(_careAlert, findsNothing);
+      expect(store.saved, isEmpty); // 창만 닫은 것이지 청소한 것이 아니다
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('조리 중 100%를 처음 넘으면 그때 한 번 기록하고, 알림은 조리가 끝난 뒤', (tester) async {
+      // 약불 조리 시나리오는 후드 2단이라 0.5 s마다 1 단·초씩 쌓인다.
+      await _startCare(
+          tester, HoodCare(levelSeconds: cleanAfterLevelSeconds - 3),
+          id: 'low');
+      await tester.pump(const Duration(seconds: 12));
+      expect(_careAlert, findsNothing);
+      await _tap(tester, find.text('기록'));
+      expect(find.text('후드 청소 권장 시점 도달'), findsOneWidget);
+      expect(find.text('청소할 때가 됐어요'), findsOneWidget);
+    });
   });
 }

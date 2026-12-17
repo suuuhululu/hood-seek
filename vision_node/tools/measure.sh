@@ -36,7 +36,7 @@ scp -q -o BatchMode=yes "$PI5:/data/hoodseek/log/49/frames/$id/*" "$OUT/frames/$
 echo "$id,$kind,$position,$angle,$in_roi,$note" >> "$OUT/manifest.csv"
 python3 -I - "$OUT/$id.jsonl" <<'EOF'
 import json, sys
-f = [r for r in map(json.loads, open(sys.argv[1])) if "seq" in r]
+f = [r for r in map(json.loads, open(sys.argv[1])) if "best" in r]
 top = lambda c: max((r["best"][c]["score"] for r in f if r["best"][c]), default=None)
 print(f"{len(f)} frames | " + " | ".join(f"{c} {top(c):.3f}" if top(c) is not None else f"{c} -" for c in ("cat", "dog", "teddy bear", "person")))
 EOF

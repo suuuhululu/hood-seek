@@ -18,6 +18,12 @@ class V4L2Camera {
   V4L2Camera(const V4L2Camera&) = delete;
   V4L2Camera& operator=(const V4L2Camera&) = delete;
   bool read(cv::Mat& out);
+  // UVC controls the driver exposes (exposure, backlight compensation, ...), keyed as `v4l2-ctl` names them.
+  // Read for the start record so a measurement shows what the camera was set to; nothing is changed unless asked.
+  struct Control { unsigned id; std::string key; int minimum, maximum, value; };
+  std::vector<Control> controls();
+  // Empty string = applied. Otherwise the reason (unknown key, out of range, driver refused); the camera keeps running.
+  std::string set_control(const std::string& key, int value);
   // Size the driver actually negotiated (may differ from the request).
   int width() const { return width_; }
   int height() const { return height_; }

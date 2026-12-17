@@ -119,7 +119,7 @@ Pi 4 (C++ SafetyCore · 안전 평면) ◀──TCP :7420 line-JSON──▶ Pi 
 | `safety_core/` | **유일한 판정.** 센서 읽기, `Policy::tick`, UART 집행, TCP state 발행. `src/policy.*`는 T2 |
 | `profiles/default.json` | 판정 파라미터. 코드에 숫자를 박지 않는다 |
 | `contracts/` | TCP 메시지 5종 JSON Schema + examples. 계약 표는 [contracts/README.md](contracts/README.md) |
-| `vision_node/` `voice_node/` | 관측·의도 **보고만.** 누적값·디바운스 없음 |
+| `vision_node/` `voice_node/` | 관측·의도 **보고만.** 누적값·디바운스 없음. 예외: vision의 노출 유지 카운터(`--exposure-steps`)는 카메라 노출만 바꾸고, Core로 보내는 vision 메시지에는 넣지 않는다 |
 | `flutter_app/` | state 표시 + ui_cmd 전송. 임계값 비교를 앱에서 하지 않는다 |
 | `firmware/` | ESP32 2종 집행 + 독립 fail-safe |
 | `deploy/` | systemd 폴백 유닛·env 예시 |

@@ -1,0 +1,20 @@
+# HOOD&SEEK 앱 자동 재실행 (Pi 5) — 재부팅 후 앱을 띄운 뒤 수동 start (PM 승인 2026-12-07)
+# 화면 아래→위 스와이프로 앱이 닫히면 1초 간격으로 확인해 다시 켠다. 스크립트 머리말 참고.
+#   cp deploy/pi5/hoodseek-app-keepalive.sh /data/hoodseek/bin/
+#   cp -i deploy/systemd/hoodseek-app-keepalive.service /data/share/usr/lib/systemd/system/
+#   systemctl daemon-reload && systemctl start hoodseek-app-keepalive
+#   tail /data/hoodseek/keepalive/relaunch.log
+# 앱을 일부러 끄기 전(재설치·되돌리기·앱 파일 바꾸기)에는 반드시 멈춤 파일부터 만든다.
+#   touch /data/hoodseek/keepalive/pause   … 작업 …   rm /data/hoodseek/keepalive/pause
+# /data가 부팅 유닛 검색 뒤 마운트되므로 enable로 자동 기동을 보장하지 않는다.
+[Unit]
+Description=HOOD&SEEK app keepalive (relaunch com.atlas.app.hood_seek after edge-swipe close)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /data/hoodseek/bin/hoodseek-app-keepalive.sh
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal

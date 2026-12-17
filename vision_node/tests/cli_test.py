@@ -50,6 +50,16 @@ with tempfile.TemporaryDirectory() as folder:
 # The camera-card video serves frames the camera loop read; replay has none.
 run = subprocess.run([binary, "--replay", "-", "--preview-port", "7431"], input="", text=True, capture_output=True, timeout=10)
 assert run.returncode == 2 and "--preview-port applies to --camera only" in run.stderr, run.stderr
+# Camera observation settings (exhibition lighting): camera mode only, and a malformed value stops before the camera opens.
+for args, reason in ((["--replay", "-", "--camera-set", "brightness=1"], "--camera-set applies to --camera only"),
+                     (["--replay", "-", "--exposure-steps", "156,78"], "--exposure-steps applies to --camera only"),
+                     (["--replay", "-", "--top-rows", "240"], "--top-rows applies to --camera only"),
+                     (["--camera", "/dev/null", "--model", "x", "--exposure-steps", "78,156"], "exposure steps must go from longest to shortest"),
+                     (["--camera", "/dev/null", "--model", "x", "--exposure-steps", "156,78"], "--exposure-steps requires --roi"),
+                     (["--camera", "/dev/null", "--model", "x", "--top-rows", "8"], "invalid integer option: 8"),
+                     (["--camera", "/dev/null", "--model", "x", "--camera-set", "brightness"], "camera control must be key=integer")):
+    run = subprocess.run([binary, *args], input="", text=True, capture_output=True, timeout=10)
+    assert run.returncode == 2 and reason in run.stderr, run.stderr
 
 # --- TCP line-JSON link to SafetyCore (design §2.1, contracts/README.md v1) ---
 contracts = Path(os.environ.get("HOODSEEK_CONTRACTS", Path(__file__).resolve().parents[2] / "contracts"))

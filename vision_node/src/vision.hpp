@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
@@ -21,6 +22,11 @@ struct Config {
   // COCO classes reported in the contract's `cat` (pet, design R4) slot. #49 [실측 2026-10-20]: the demo doll
   // face-on comes out as dog 0.75–0.82 in 15/15 frames and never as cat; teddy bear stays out (weak, unstable).
   std::vector<int> cat_classes{15, 16};
+  // --exposure-steps only. Camera exposure settings, not detection thresholds: one step darker while more than
+  // exposure_clip_share of the floor strip is washed out, one step brighter while its mean luma is under
+  // exposure_dark_mean, in both cases only after exposure_hold_frames frames in a row say so.
+  float exposure_clip_share = 0.40F, exposure_dark_mean = 90.0F;
+  int exposure_hold_frames = 5;
   static Config from_json(const Json& value);
 };
 // config/roi.json from tools/roi_click.py: induction polygon in frame pixels for one resolution and rotation.
@@ -54,4 +60,21 @@ std::vector<float> preprocess(const cv::Mat& bgr, int width, int height, bool nc
 float decode_integer(int64_t value, bool quantized, float scale, int offset, bool categorical);
 int quantize(float value, float scale, int offset, int lower, int upper);
 const char* label(int class_id);
+// Camera control name as `v4l2-ctl` prints it: "Backlight Compensation" -> "backlight_compensation".
+std::string control_key(const std::string& name);
+// "--camera-set" value: "key=int[,key=int...]", applied in the order written. Throws on anything else.
+std::vector<std::pair<std::string, int>> parse_controls(const std::string& spec);
+// Rows above the induction ROI: the floor strip where a standing person's legs show (hood camera looking down).
+int floor_rows(const Roi& roi);
+// How that strip is lit: share of pixels at luma >= 250 (washed out) and mean luma, rows [0, rows).
+struct StripLight { double clipped = 0, mean = 0; };
+StripLight strip_light(const cv::Mat& bgr, int rows);
+// "--exposure-steps" value: manual exposure times, longest first ("156,78"). Throws on anything else.
+std::vector<int> parse_exposure_steps(const std::string& spec);
+// Exposure ladder position to move to: 0 = the camera's own auto exposure, 1..steps = the manual times in order.
+// Returns `current` when nothing should change. Camera setting only; it never touches a detection or a score.
+int exposure_step(int current, int steps, const StripLight& light, const Config& config);
+// Frames in a row that asked for `want`, this one included: 0 while it is `current`, 1 again when it differs from
+// `previous`, the last frame's want (#290: frames asking for darker must not count toward brighter).
+int exposure_hold(int held, int previous, int want, int current);
 }  // namespace hoodseek

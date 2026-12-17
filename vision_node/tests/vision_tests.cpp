@@ -91,9 +91,53 @@ int main() {
     std::remove(path.c_str());
     check(bytes == std::string("P6\n2 1\n255\n") + std::string("\xff\x00\x00\x00\xff\x00", 6), "PPM header and RGB byte order");
 
+    // Camera control names and the --camera-set value (observation settings; applied in the order written).
+    check(control_key("Backlight Compensation") == "backlight_compensation" && control_key("Exposure, Auto") == "exposure_auto" &&
+          control_key("White Balance Temperature, Auto ") == "white_balance_temperature_auto", "control key matches v4l2-ctl naming");
+    auto wanted = parse_controls("exposure_auto=1,exposure_absolute=156,brightness=-3");
+    check(wanted.size() == 3 && wanted[0] == std::make_pair(std::string("exposure_auto"), 1) && wanted[2].second == -3, "control list order and values");
+    for (const char* bad : {"", "brightness", "brightness=", "=3", "brightness=3x", "brightness=1.5", "Brightness=3", "a=1,,b=2", "a=1,"})
+      rejects([&] { parse_controls(bad); });
+
+    // Floor strip light (--exposure-steps): washed-out share and mean of the rows above the ROI only.
+    cv::Mat scene(100, 40, CV_8UC3, cv::Scalar(30, 30, 30));
+    scene.rowRange(0, 20).setTo(cv::Scalar(255, 255, 255));
+    scene.rowRange(20, 40).setTo(cv::Scalar(100, 100, 100));
+    auto light = strip_light(scene, 40);
+    check(std::abs(light.clipped - 0.5) < 1e-9 && std::abs(light.mean - 177.5) < 0.6, "strip light counts washed-out pixels in the strip only");
+    check(strip_light(scene, 20).clipped == 1.0 && strip_light(scene.rowRange(20, 100), 20).clipped == 0.0, "strip light at both ends");
+    cv::Mat gray(4, 4, CV_8UC1, cv::Scalar(0));
+    rejects([&] { strip_light(gray, 2); });
+    rejects([&] { strip_light(scene, 0); });
+    rejects([&] { strip_light(scene, 101); });
+    // Exposure ladder: 0 = camera auto, then the manual times. Darker while washed out, brighter while dark, clamped.
+    Config ladder;
+    check(exposure_step(0, 2, {0.80, 240}, ladder) == 1 && exposure_step(1, 2, {0.80, 240}, ladder) == 2 && exposure_step(2, 2, {0.80, 240}, ladder) == 2, "washed-out strip steps darker and stops at the last step");
+    check(exposure_step(2, 2, {0.05, 200}, ladder) == 2 && exposure_step(0, 2, {0.05, 200}, ladder) == 0, "a well lit strip changes nothing");
+    check(exposure_step(2, 2, {0.0, 50}, ladder) == 1 && exposure_step(0, 2, {0.0, 50}, ladder) == 0, "dark strip steps brighter and stops at auto");
+    check(exposure_step(1, 2, {0.80, 50}, ladder) == 2, "washed out wins over dark");
+    rejects([&] { exposure_step(3, 2, {0, 0}, ladder); });
+    // #290: from the middle step, four washed-out frames then dark ones: the dark ones count from 1, not from 5.
+    int held = 0, previous = 1;
+    std::vector<int> counts;
+    for (const StripLight& light : std::vector<StripLight>{{0.80, 240}, {0.80, 240}, {0.80, 240}, {0.80, 240}, {0.0, 50}, {0.0, 50}, {0.05, 200}, {0.0, 50}}) {
+      const int want = exposure_step(1, 2, light, ladder);
+      held = exposure_hold(held, previous, want, 1);
+      previous = want;
+      counts.push_back(held);
+    }
+    check(counts == std::vector<int>({1, 2, 3, 4, 1, 2, 0, 1}), "exposure hold counts one target step at a time");
+    check(parse_exposure_steps("156,78") == std::vector<int>({156, 78}) && parse_exposure_steps("78") == std::vector<int>({78}), "exposure steps longest first");
+    for (const char* bad : {"", "78,156", "78,78", "156,", ",78", "a", "156,7x", "0", "-5", "1.5"})
+      rejects([&] { parse_exposure_steps(bad); });
+    check(Config::from_json({{"exposure_clip_share", 0.5}, {"exposure_dark_mean", 60}, {"exposure_hold_frames", 3}}).exposure_hold_frames == 3, "exposure settings load from config");
+    for (const Json& bad : {Json{{"exposure_clip_share", 1.5}}, Json{{"exposure_dark_mean", 300}}, Json{{"exposure_hold_frames", 0}}})
+      rejects([&] { Config::from_json(bad); });
+
     // config/roi.json: pixel polygon calibrated for one resolution and rotation (tools/roi_click.py writes it).
     const Json roi_json = {{"frame_w", 640}, {"frame_h", 480}, {"rotate", 0}, {"points", {{300, 200}, {640, 200}, {640, 480}, {300, 480}}}, {"note", "test"}};
     auto roi = load_roi(roi_json);
+    check(floor_rows(roi) == 200, "floor strip ends at the highest ROI point");
     check(roi.frame_w == 640 && roi.frame_h == 480 && roi.rotate == 0 && roi.points.size() == 4, "ROI file fields");
     for (const auto& bad : {Json{{"frame_w", 640}, {"frame_h", 480}, {"rotate", 0}, {"points", {{0, 0}, {100, 100}, {0, 100}, {100, 0}}}},   // bow-tie
                             Json{{"frame_w", 640}, {"frame_h", 480}, {"rotate", 0}, {"points", {{0, 0}, {700, 0}, {700, 100}}}},            // outside frame

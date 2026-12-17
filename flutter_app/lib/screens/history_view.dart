@@ -112,6 +112,7 @@ class _Filter extends StatelessWidget {
               ('전체', null),
               ('안전·잠금', EventKind.safety),
               ('음성', EventKind.voice),
+              ('후드 케어', EventKind.care),
             ])
               Semantics(
                 selected: kind == value,

@@ -80,6 +80,10 @@ class DashboardScreen extends StatefulWidget {
   static const recoveredShown = Duration(seconds: 10);
   static const toastShown = Duration(seconds: 3);
 
+  /// 후드 케어 청소 알림(#264)은 잠금·조리·안전 경고가 모두 없는 채로 이만큼 지나야 띄운다.
+  /// 불을 끄거나 잠금이 풀린 직후의 안내(토스트, 「다시 쓸 수 있어요」 10 s)와 겹치지 않게 한다.
+  static const careAlertAfter = Duration(seconds: 10);
+
   static const version = '0.4';
 
   @override
@@ -89,7 +93,8 @@ class DashboardScreen extends StatefulWidget {
 enum _Tab { home, sensors, history }
 
 /// 설계 v1 §4.3 모달. 우선순위 순서(배지 §4.1과 같음)이고 한 번에 하나만 띄운다.
-/// 재실 중 온도 경고(M3)는 모달 없이 카드만 바뀐다.
+/// 재실 중 온도 경고(M3)는 모달 없이 카드만 바뀐다. 후드 케어 청소 알림(#264)은 안전 경고가
+/// 아니라서 이 목록에 넣지 않고 [_DashboardScreenState._careDue]로 따로 본다.
 enum _Alert { fault, release, danger, cat, absent }
 
 class _DashboardScreenState extends State<DashboardScreen> {
@@ -170,6 +175,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String? _careNotice;
   Timer? _careTimer;
 
+  /// 청소 알림을 띄워도 되는 조용한 상태가 [DashboardScreen.careAlertAfter] 동안 이어졌는지.
+  bool _careCalm = false;
+
+  /// 청소 확인 창([CleanDialog])이 열려 있는지. 그동안 청소 알림은 그리지 않고, 안전 경고가 뜨면 창을 닫는다.
+  bool _careConfirm = false;
+
+  /// 이번에 뜬 청소 알림의 안내 음성을 이미 냈는지. 알림 조건([_careDue])이 풀려야 다시 낸다 —
+  /// 음성 결과·기기 시트에 잠깐 가려졌다 다시 그려질 때는 또 내지 않는다.
+  bool _careAnnounced = false;
+
   @override
   void initState() {
     super.initState();
@@ -218,9 +233,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() => _careNotice = hoodCareSaveFailed);
   }
 
-  void _cleaned() {
-    setState(() => _care.clean(DateTime.now()));
+  /// 카드와 청소 알림의 「청소했어요」가 같은 확인 창을 연다. 「청소 완료」일 때만 누적을 되돌린다 (#264 B).
+  Future<void> _confirmClean() async {
+    // 확인 창이 떠 있는 동안 뒤의 청소 알림은 그리지 않는다. 「취소」면 알림으로 돌아온다.
+    setState(() => _careConfirm = true);
+    final ok = await showDialog<bool>(
+        context: context, builder: (_) => CleanDialog(care: _care));
+    if (!mounted) return;
+    setState(() {
+      _careConfirm = false;
+      if (ok != true) return;
+      final now = DateTime.now();
+      _care.clean(now);
+      _log(now, Tone.idle, '후드 청소 완료', '0%부터 다시 셈', EventKind.care);
+      _toast('청소를 기록했어요 · 0%부터 다시 셀게요');
+    });
+    if (ok == true) unawaited(_saveCare());
+  }
+
+  /// 청소 알림의 「일주일 뒤 알림」. 미룬 시각을 바로 파일에 남겨 앱을 다시 켜도 이어진다.
+  void _snoozeCare() {
+    setState(() {
+      final now = DateTime.now();
+      _care.snoozedAt = now;
+      final again = now.add(snoozeFor);
+      _log(now, Tone.idle, '후드 청소 알림', '${again.month}/${again.day}에 다시 알림',
+          EventKind.care);
+    });
     unawaited(_saveCare());
+  }
+
+  /// 청소 알림을 띄울 때인지 (#264 표시 규칙). 연결·잠금 없음·인덕션 0단·안전 경고 없음은
+  /// [_careCalm]이 본다. 음성 결과·기기 시트보다 뒤에 그리는 것은 [_canvas]가 맡는다.
+  bool _careDue(DateTime now) =>
+      _careLoaded && _careCalm && _care.progress >= 1 && !_care.snoozed(now);
+
+  void _resetCareCalm() {
+    _careCalm = false;
+    _timers.remove('careCalm')?.cancel();
   }
 
   void _sampleTrend() {
@@ -228,7 +278,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
     setState(() {
       final now = DateTime.now();
       _history.sample(state, now, DashboardScreen.trendPeriod);
-      if (_careLoaded) _care.sample(state, DashboardScreen.trendPeriod, now);
+      if (_careLoaded) {
+        final before = _care.progress;
+        _care.sample(state, DashboardScreen.trendPeriod, now);
+        // 이번 표본에서 처음 넘었을 때만 남긴다. 이미 넘은 파일을 읽은 경우는 남기지 않는다.
+        if (before < 1 && _care.progress >= 1) {
+          _log(now, Tone.idle, '후드 청소 권장 시점 도달', '100%', EventKind.care);
+        }
+        // 미룬 기간이 끝나(또는 시계가 뒤로 가) 알림이 다시 뜰 때 한 번 남기고 미룸을 지운다.
+        final snoozedAt = _care.snoozedAt;
+        if (snoozedAt != null && _careDue(now)) {
+          _log(
+              now,
+              Tone.idle,
+              '후드 청소 알림',
+              now.isBefore(snoozedAt) ? '다시 알림' : '미룬 지 ${snoozeFor.inDays}일',
+              EventKind.care);
+          _care.snoozedAt = null;
+          unawaited(_saveCare());
+        }
+      }
       for (final (trend, value) in [
         (_metricTrend, state?.thermal.metric),
         (_pmTrend, state?.pm.pm25),
@@ -270,10 +339,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _thermalLostSince =
           next.thermal.valid ? null : (_thermalLostSince ?? now);
       _dismissed.removeWhere((alert) => !_wanted(alert, next));
+      // 후드 케어 청소 알림은 잠금·조리·안전 경고가 모두 없는 상태가 이어져야 띄운다 (#264).
+      final calm = next.lock == Lock.unlocked &&
+          next.induction.level == 0 &&
+          !_Alert.values.any((alert) => _wanted(alert, next));
+      if (!calm) {
+        _resetCareCalm();
+      } else if (!_timers.containsKey('careCalm')) {
+        _after(
+            'careCalm', DashboardScreen.careAlertAfter, () => _careCalm = true);
+      }
       _state = next;
       _lastAt = now;
       _stale = false;
     });
+    // 안전 경고가 뜨면 열려 있던 청소 확인 창을 닫는다 — 대화상자가 경고를 가리지 않게.
+    if (_careConfirm &&
+        _Alert.values.any((a) => _wanted(a, next) && !_dismissed.contains(a))) {
+      _careConfirm = false;
+      Navigator.of(context, rootNavigator: true).pop(false);
+    }
   }
 
   /// 앞뒤 state를 비교해 기록·음성 결과·잠금 해제 알림을 남긴다. 판정이 아니라 변화 표시다.
@@ -344,8 +429,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _log(now, Tone.warning, inductionText(next.induction), fan);
     }
     final voice = next.voice;
-    // ponytail: 계약의 voice에는 순번이 없어 같은 결과가 연달아 오면 한 번으로 보인다.
-    // 구분이 필요해지면 계약에 seq를 더한다(동결 뒤 PM 승인 필요).
+    // 같은 명령을 연달아 말해도 state v5의 건별 번호(voice.count)가 달라 새 결과로 본다.
+    // ponytail: v4 이하 Core(번호 없음)에서는 내용으로만 비교해 같은 결과가 연달아 오면 한 번.
     if (voice != null && !_sameVoice(prev.voice, voice)) {
       _voiceShown = voice;
       _voiceAt = now;
@@ -388,12 +473,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ? DashboardScreen.voiceShown
       : DashboardScreen.voiceRejectedShown;
 
-  static bool _sameVoice(VoiceResult? a, VoiceResult b) =>
-      a != null &&
-      a.lastIntent == b.lastIntent &&
-      a.value == b.value &&
-      a.accepted == b.accepted &&
-      a.reason == b.reason;
+  /// 번호가 둘 다 있으면 번호만 본다(state v5). 하나라도 없으면 옛 Core라 내용으로 본다.
+  static bool _sameVoice(VoiceResult? a, VoiceResult b) {
+    if (a == null) return false;
+    if (a.count != null && b.count != null) return a.count == b.count;
+    return a.lastIntent == b.lastIntent &&
+        a.value == b.value &&
+        a.accepted == b.accepted &&
+        a.reason == b.reason;
+  }
 
   void _toast(String text) {
     _toastText = text;
@@ -420,6 +508,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         final now = DateTime.now();
         _stale = true;
+        _resetCareCalm();
         _clearTouchFeedback();
         _clearVoiceResult();
         _voiceShown = null;
@@ -536,6 +625,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget _canvas() {
     final state = _state;
     final now = DateTime.now();
+    // 알림 조건이 풀리면(조리·잠금·경고·끊김·미룸·청소) 다음에 다시 뜰 때 안내 음성을 낸다.
+    if (!_careDue(now)) _careAnnounced = false;
     if (!_stale && (state == null || _splash)) {
       return Splash(version: DashboardScreen.version, brand: widget.brand);
     }
@@ -595,7 +686,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               onUserLock: (locked) => _send(UiCommand.userLock(locked)),
               onClose: () => setState(() => _sheet = false),
             ),
-          ],
+          ] else if (!_careConfirm && _careDue(now))
+            // 우선순위가 가장 낮다: 안전 경고·음성 결과·기기 시트가 없을 때만 그린다 (#264).
+            ..._careAlert(announce: !_careAnnounced),
         ],
       ],
     );
@@ -712,7 +805,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           now: now,
           stored: _storedSessions,
           hoodCare: HoodCareCard(
-              care: _care, notice: _careNotice, onCleaned: _cleaned),
+              care: _care,
+              notice: _careNotice,
+              onClean: () => unawaited(_confirmClean())),
         ),
     };
   }
@@ -785,6 +880,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
       ),
     );
+  }
+
+  /// 후드 케어 청소 알림 (#264). 안전 경고가 아닌 제품 편의 알림이라 가운데 창(위험 전용)이 아니라
+  /// 반려동물 잠금·부재 경고와 같은 오른쪽 창([SideAlert])을 무채색으로 쓴다. 경고음 대신 뜰 때 한 번
+  /// 안내 음성(`results/CARE_CLEAN`)을 낸다 — 안내음이라 경고를 끊지 않고 경고 중에는 생략된다.
+  /// 바깥(Dim)을 눌러도 닫지 않는다 — 「청소했어요」(확인 창)와 「일주일 뒤 알림」 중 하나를 고른다.
+  List<Widget> _careAlert({required bool announce}) {
+    if (announce) {
+      _careAnnounced = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.clips.play('results/CARE_CLEAN');
+      });
+    }
+    final cleanedAt = _care.cleanedAt;
+    return [
+      const Dim(alpha: 0.35),
+      SideAlert(
+        tone: Tone.idle,
+        badge: const HoodIcon(size: 56, detail: true),
+        title: '후드를 청소해 주세요',
+        // 사용자에게는 퍼센트로만 말한다. 「단·시간」은 기록 탭 카드의 작은 설명에만 둔다 (#273).
+        body: '청소를 권장할 만큼 후드를 사용했어요.\n'
+            '필터에 기름때가 쌓이면 환기가 약해질 수 있어요.',
+        chips: [
+          InfoChip('청소 권장 ${(_care.progress * 100).floor()}%',
+              background: Hs.chip),
+          InfoChip(
+              cleanedAt == null
+                  ? '청소 기록 없음'
+                  : '마지막 청소 ${cleanedAt.month}월 ${cleanedAt.day}일',
+              background: Hs.bg),
+        ],
+        primary: HsButton(
+            label: '청소했어요', onPressed: () => unawaited(_confirmClean())),
+        closeLabel: '일주일 뒤 알림',
+        onClose: _snoozeCare,
+      ),
+    ];
   }
 
   List<Widget> _alert(_Alert alert, CoreState s, DateTime now) {

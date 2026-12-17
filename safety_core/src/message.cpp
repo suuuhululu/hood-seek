@@ -214,7 +214,8 @@ std::string build_state_line(const StateView& s) {
     voice = {{"last_intent", to_string(o.voice->last_intent)},
              {"value", nullptr},
              {"accepted", o.voice->accepted},
-             {"reason", nullptr}};
+             {"reason", nullptr},
+             {"count", o.voice->count}};
     if (o.voice->value) voice["value"] = *o.voice->value;
     if (o.voice->reason) voice["reason"] = to_string(*o.voice->reason);
   }
@@ -235,7 +236,7 @@ std::string build_state_line(const StateView& s) {
        {{"t_mid", pf.P_T_mid}, {"t_high", pf.P_T_high}, {"t_danger", pf.P_T_danger}, {"pm_warn", pf.P_PM_warn},
         {"pm_smoke", pf.P_PM_smoke}, {"lock_release_s", pf.P_lock_release_s}}},
       {"uptime_s", s.uptime_s}};
-  // state v 4(#182): voice IND_SET·value. 앱의 v4 수신을 먼저 배포한다.
-  const ordered_json msg = {{"v", 4}, {"type", "state"}, {"src", "core"}, {"seq", s.seq}, {"t_ms", s.t_ms}, {"p", p}};
+  // state v 5(voice.count, D-072): 같은 음성 결과를 건별로 구분. 앱의 v5 수신을 먼저 배포한다.
+  const ordered_json msg = {{"v", 5}, {"type", "state"}, {"src", "core"}, {"seq", s.seq}, {"t_ms", s.t_ms}, {"p", p}};
   return msg.dump();
 }

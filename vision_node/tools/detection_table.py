@@ -132,7 +132,7 @@ def main():
     frames = {}
     for r in rows:
         recs = [json.loads(l) for l in (a.dir / f"{r['id']}.jsonl").open() if l.strip()]
-        frames[r["id"]] = [x for x in recs if "seq" in x]
+        frames[r["id"]] = [x for x in recs if "best" in x]
         for x in frames[r["id"]]:
             if (x["frame_w"], x["frame_h"]) != (roi["frame_w"], roi["frame_h"]):
                 raise SystemExit(f"{r['id']}: frame {x['frame_w']}x{x['frame_h']} does not match ROI — recalibrate")

@@ -59,6 +59,17 @@ void main() {
     expect(CoreState.fromJson(old).hazard, Hazard.low);
   });
 
+  test('state v5 voice.count: 건별 번호를 읽고, v4 이하면 null로 둔다', () {
+    final json = _load('state.fault.json')! as Map<String, Object?>;
+    expect(CoreState.fromJson(json).voice?.count, 7);
+    // 혼합 배포(새 앱 + 옛 Core): v4는 번호 없이 받고 toJson도 v4 모양으로 돌아간다.
+    json['v'] = 4;
+    ((json['p']! as Map)['voice'] as Map).remove('count');
+    final old = CoreState.fromJson(json);
+    expect(old.voice?.count, isNull);
+    expect(old.toJson(), json);
+  });
+
   test('state.json 값이 필드에 제대로 들어간다', () {
     final s = CoreState.fromJson(_load('state.json'));
     expect(s.seq, 40211);
@@ -148,6 +159,8 @@ void main() {
       'state.fan-level-4',
       'state.hazard-offline',
       'state.lock-release-negative',
+      'state.voice-count-missing',
+      'state.voice-count-zero',
     ]) {
       test('invalid/$name', () {
         expect(() => CoreState.fromJson(_load('invalid/$name.json')),
@@ -156,7 +169,7 @@ void main() {
     }
 
     final cases = <String, void Function(Map<String, Object?>)>{
-      'v=5': (j) => j['v'] = 5,
+      'v=6': (j) => j['v'] = 6,
       'v 문자열': (j) => j['v'] = '2',
       'v2인데 lock_release_left_s 없음': (j) =>
           (j['p']! as Map).remove('lock_release_left_s'),
@@ -180,6 +193,7 @@ void main() {
             'value': 4,
             'accepted': true,
             'reason': null,
+            'count': 1,
           },
     };
     cases.forEach((name, mutate) {

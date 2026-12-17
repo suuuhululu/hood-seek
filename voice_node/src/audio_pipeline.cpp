@@ -1,6 +1,7 @@
 #include "audio_pipeline.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -43,6 +44,24 @@ std::optional<std::uint64_t> capture_buffer_age_ns(std::uint64_t start_ns,
   return duration_ns <= age_start ? age_start - duration_ns : age_start;
 }
 
+const char* split_guard(const std::string& intent, const std::vector<std::string>& tokens,
+                        const std::vector<float>& times, float duration_s) {
+  if (intent == "NONE" || intent == "DROP") return nullptr;
+  if (intent == "IND_ON" || intent == "IND_UP") return "raise_blocked";
+  if (tokens.size() != times.size()) return "tail_cut";
+  for (std::size_t i = tokens.size(); i-- > 0;) {
+    auto token = tokens[i];
+    for (const std::string punct : {"\u3002", "\uff0c", "\uff1f", "\uff01", "\u3001", "\u2581"})
+      for (std::size_t at; (at = token.find(punct)) != std::string::npos;) token.erase(at, punct.size());
+    const bool content = std::any_of(token.begin(), token.end(), [](char c) {
+      const auto byte = static_cast<unsigned char>(c);
+      return byte >= 0x80 || std::isalnum(byte);
+    });
+    if (content) return std::isfinite(times[i]) && times[i] < duration_s - kSplitTailS ? nullptr : "tail_cut";
+  }
+  return "tail_cut";  // 끝을 확인할 토큰이 없다.
+}
+
 void SpeechVad::discard_until_silence() {
   voiced_ = quiet_ = 0;
   utterance_samples_ = 0;
@@ -50,6 +69,8 @@ void SpeechVad::discard_until_silence() {
   discarding_ = true;
   history_.clear();
   samples_.clear();
+  gap_voice_end_ = 0;
+  continuing_ = false;
 }
 
 std::optional<VadResult> SpeechVad::push(const AudioFrame& frame, float speech_probability) {
@@ -105,15 +126,50 @@ std::optional<VadResult> SpeechVad::push(const AudioFrame& frame, float speech_p
     active_ = false;
     voiced_ = quiet_ = 0;
     utterance_samples_ = 0;
-    return VadResult{std::move(samples), false};
+    gap_voice_end_ = 0;
+    const bool continued = std::exchange(continuing_, false);
+    return VadResult{std::move(samples), false, kEndSilenceFrames, SplitCut::None, continued};
   }
-  // ponytail: 제한 초과 발화는 분할 실행하지 않는다. 끝의 부정어가 잘릴 수 있다.
+  // 종료에 못 미친 쉼도 kSplitGapFrames 이상이면 V3가 자를 수 있는 틈이다. 앞 구간은 틈 직전의
+  // 음성 끝에서 끝낸다. 틈을 앞 구간에 남기면 그 무음이 끝 여유(kSplitTailS)로 잡혀
+  // 「꺼 / 지 마」 같은 절단이 보호 규칙을 지나간다(2026-12-01 Mac 합성 음원).
+  if (split_long_ && quiet_ >= kSplitGapFrames)
+    gap_voice_end_ = samples_.size() - static_cast<std::size_t>(quiet_) * kFrameSamples;
+  // ponytail: 기본은 제한 초과 발화를 분할 실행하지 않는다. 끝의 부정어가 잘릴 수 있다. V3는
+  // 잘라 넘기고 끝이 잘린 구간의 실행을 호출자가 split_guard()로 막는다.
   // Experimental: detector start to last voice includes internal pauses, but
   // excludes pre-roll and terminal silence. Keep an independent total bound.
   const int speech_span = utterance_samples_ - quiet_ * kFrameSamples;
   if (speech_span >= 4 * kSampleRate || samples_.size() >= 6 * kSampleRate) {
-    discard_until_silence();
-    return VadResult{{}, true};
+    if (!split_long_) {
+      discard_until_silence();
+      return VadResult{{}, true};
+    }
+    // 남는 부분이 앞 보존 범위(992 ms) 안인 틈에서만 자른다. 그보다 앞의 틈에서 자르면
+    // 남는 부분이 곧 다시 제한에 닿으므로 지금 지점(4초)에서 자른다.
+    const bool at_gap = gap_voice_end_ > 0 &&
+                        samples_.size() - gap_voice_end_ <= static_cast<std::size_t>(kPrerollFrames) * kFrameSamples;
+    const auto cut = at_gap ? gap_voice_end_ : samples_.size();
+    std::vector<float> rest(samples_.begin() + static_cast<std::ptrdiff_t>(cut), samples_.end());
+    samples_.resize(cut);
+    // 발화 끝(기한 기준)은 잘린 끝이다. 그 뒤 지금까지는 남은 부분과 끝의 쉼이다.
+    const int since_cut = static_cast<int>(rest.size() / kFrameSamples) + (at_gap ? 0 : quiet_);
+    VadResult result{std::move(samples_), false, since_cut, at_gap ? SplitCut::Gap : SplitCut::Max, continuing_};
+    gap_voice_end_ = 0;
+    if (static_cast<std::size_t>(quiet_) * kFrameSamples >= rest.size() && quiet_ > 0) {
+      // 남은 음성 없이 쉬는 중이면 대기로 돌아가 다음 시작을 기다린다.
+      samples_.clear();
+      active_ = false;
+      voiced_ = quiet_ = 0;
+      utterance_samples_ = 0;
+      continuing_ = false;
+    } else {
+      // 발화가 이어지므로 시작 확인 없이 남은 부분을 새 구간의 앞으로 삼는다. 끝 쉼(quiet_)은 이어 센다.
+      continuing_ = true;
+      samples_ = std::move(rest);
+      utterance_samples_ = static_cast<int>(samples_.size());
+    }
+    return result;
   }
   return std::nullopt;
 }

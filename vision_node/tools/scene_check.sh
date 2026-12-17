@@ -2,9 +2,10 @@
 # #215 현장 점검: Pi 5 vision 서비스를 잠깐 멈추고 **실행 중이던 인자 그대로** N장을 기록해 PC로 가져와 센다.
 # 프레임(사진)은 저장하지 않는다 — 점수·상자 숫자만(#72). 기록 중 끊겨도 서비스는 다시 켠다.
 #
-#   vision_node/tools/scene_check.sh <이름> [장수=400] [empty|cat]
+#   vision_node/tools/scene_check.sh <이름> [장수=400] [empty|cat|person]
 #   예) vision_node/tools/scene_check.sh hall-empty 400 empty   # ⓔ 시연장 조명, 빈 장면 사람 점수
 #       vision_node/tools/scene_check.sh hall-smoke 400 cat     # ⓓ 인센스가 타는 중 인형
+#       vision_node/tools/scene_check.sh p-side-60 120 person   # 조리 자리 사람(옆모습 60 cm)이 끊기지 않는지
 #
 # 환경 변수: PI5(필수, 예: export PI5=root@<Pi5 IP>) OUT(기본 ~/hoodseek-measure/scene-오늘날짜)
 #            PROFILE(기본 저장소 profiles/default.json — vision 판정값은 기기 profile과 같음)
@@ -14,13 +15,13 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${OUT:-$HOME/hoodseek-measure/scene-$(date +%F)} PROFILE=${PROFILE:-$ROOT/profiles/default.json}
-[[ $# -ge 1 && $# -le 3 ]] || { sed -n '2,13p' "$0"; exit 2; }
+[[ $# -ge 1 && $# -le 3 ]] || { sed -n '2,14p' "$0"; exit 2; }
 # ponytail: 실제 IP는 저장소에 두지 않는다 (설계서 §8.3)
 PI5=${PI5:?"PI5를 지정하세요. 예: export PI5=root@<Pi5 IP>"}
 name=$1 frames=${2:-400} expect=${3:-}
 [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || { echo "이름은 영문·숫자·_·-만" >&2; exit 2; }
 [[ $frames =~ ^[1-9][0-9]*$ ]] || { echo "장수는 1 이상 정수" >&2; exit 2; }
-case $expect in ""|empty|cat) ;; *) echo "세 번째 인자 = empty | cat" >&2; exit 2 ;; esac
+case $expect in ""|empty|cat|person) ;; *) echo "세 번째 인자 = empty | cat | person" >&2; exit 2 ;; esac
 mkdir -p "$OUT"
 [[ ! -e $OUT/$name.jsonl ]] || { echo "이미 있는 이름: $OUT/$name.jsonl" >&2; exit 2; }
 
@@ -29,7 +30,7 @@ info=$(ssh -o BatchMode=yes "$PI5" sh -s <<'REMOTE'
 P=$(systemctl show hoodseek-vision-node -p MainPID --value)
 [ "${P:-0}" -gt 0 ] || { echo "vision 서비스가 돌고 있지 않음" >&2; exit 1; }
 A=$(tr '\0' ' ' < /proc/$P/cmdline)
-case "$A" in *"--output /dev/null"*) ;; *) echo "서비스 인자에 --output /dev/null이 없음 — 멈추지 않음" >&2; exit 1 ;; esac
+case "$A" in (*"--output /dev/null"*) ;; (*) echo "서비스 인자에 --output /dev/null이 없음 — 멈추지 않음" >&2; exit 1 ;; esac
 cd /data/hoodseek || exit 1
 echo "bin $(sha256sum "${A%% *}" | cut -c1-16)"
 for k in --model --roi; do v=$(echo "$A" | sed -n "s/.* $k \([^ ]*\).*/\1/p"); echo "$k $v $(sha256sum "$v" | cut -c1-16)"; done

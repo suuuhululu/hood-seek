@@ -26,7 +26,14 @@ const _maxSampleGap = Duration(seconds: 3);
 /// 누적(가중·연기 중)은 표본 간격으로 세서 날짜와 무관하므로 그대로 센다.
 const clockWindow = Duration(days: 365);
 
+/// 청소 알림의 「일주일 뒤 알림」으로 미루는 기간 (#264).
+const snoozeFor = Duration(days: 7);
+
 const _keys = {'level_seconds', 'smoke_seconds', 'cleaned_at', 'daily'};
+
+/// 미룬 동안에만 파일에 있는 키. #264 전 앱은 키가 [_keys]와 다르면 깨진 파일로 보고 0부터 세므로,
+/// 미루지 않았을 때는 쓰지 않아 옛 앱으로 되돌려도 누적이 남게 한다.
+const _snoozedKey = 'snoozed_at';
 final _dayPattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 
 class HoodCare {
@@ -34,17 +41,24 @@ class HoodCare {
     this.levelSeconds = 0,
     this.smokeSeconds = 0,
     this.cleanedAt,
+    this.snoozedAt,
     Map<String, double>? daily,
   }) : daily = daily ?? {};
 
   /// 파일에서 읽은 값. 모르는 키·빠진 키·잘못된 타입·음수는 [FormatException]이다.
+  /// `snoozed_at`만 없어도 된다 — #264 전 앱이 쓴 파일과 미루지 않은 파일에는 없다.
   factory HoodCare.fromJson(Map<String, Object?> json) {
-    if (json.length != _keys.length || !json.keys.every(_keys.contains)) {
+    final keys = json.keys.where((k) => k != _snoozedKey);
+    if (keys.length != _keys.length || !keys.every(_keys.contains)) {
       throw FormatException('hood care: 키가 ${_keys.join('·')}가 아님', json);
     }
     final cleaned = json['cleaned_at'];
     if (cleaned is! String?) {
       throw FormatException('hood care: cleaned_at 문자열 아님', cleaned);
+    }
+    final snoozed = json[_snoozedKey];
+    if (snoozed is! String?) {
+      throw FormatException('hood care: snoozed_at 문자열 아님', snoozed);
     }
     final daily = json['daily'];
     if (daily is! Map<String, Object?>) {
@@ -55,6 +69,7 @@ class HoodCare {
       smokeSeconds: _seconds('smoke_seconds', json['smoke_seconds']),
       // DateTime.parse도 틀린 문자열이면 FormatException을 던진다.
       cleanedAt: cleaned == null ? null : DateTime.parse(cleaned).toLocal(),
+      snoozedAt: snoozed == null ? null : DateTime.parse(snoozed).toLocal(),
       daily: {
         for (final e in daily.entries)
           _dayKey(e.key): _seconds('daily.${e.key}', e.value),
@@ -70,6 +85,9 @@ class HoodCare {
 
   /// 마지막으로 「청소했어요」를 누른 시각(기기 로컬). 없으면 null.
   DateTime? cleanedAt;
+
+  /// 청소 알림에서 「일주일 뒤 알림」을 누른 시각(기기 로컬). 미루지 않았으면 null.
+  DateTime? snoozedAt;
 
   /// 기기 로컬 날짜(`YYYY-MM-DD`)별 가중 가동, 단·초. 예측의 하루 평균에 쓴다.
   final Map<String, double> daily;
@@ -104,13 +122,21 @@ class HoodCare {
     return DateTime.parse(day).difference(DateTime.parse(last)) <= clockWindow;
   }
 
-  /// 「청소했어요」: 누적(가중·연기 중·날짜별)을 0으로 되돌리고 청소 시각을 남긴다.
+  /// 「청소했어요」: 누적(가중·연기 중·날짜별)을 0으로 되돌리고 청소 시각을 남긴다. 미룸도 지운다.
   void clean(DateTime now) {
     levelSeconds = 0;
     smokeSeconds = 0;
     daily.clear();
     clockSuspect = false;
     cleanedAt = now;
+    snoozedAt = null;
+  }
+
+  /// 청소 알림을 미룬 기간([snoozeFor]) 안인지. 지금이 미룬 시각보다 앞서면(Pi 5 시계가 뒤로 감)
+  /// 끝난 것으로 본다 — 알림이 영영 안 뜨는 것보다 한 번 더 뜨는 쪽이 낫다.
+  bool snoozed(DateTime now) {
+    final at = snoozedAt;
+    return at != null && !now.isBefore(at) && now.isBefore(at.add(snoozeFor));
   }
 
   /// 청소 권장 기준 대비 비율. 1 이상이면 기준에 닿았다.
@@ -132,6 +158,7 @@ class HoodCare {
         'smoke_seconds': smokeSeconds,
         'cleaned_at': cleanedAt?.toUtc().toIso8601String(),
         'daily': Map.of(daily),
+        if (snoozedAt case final at?) _snoozedKey: at.toUtc().toIso8601String(),
       };
 }
 

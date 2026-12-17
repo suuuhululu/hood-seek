@@ -20,7 +20,9 @@ WorkingDirectory=/data/hoodseek
 EnvironmentFile=/data/hoodseek/voice-node.env
 Environment=LLVM_PROFILE_FILE=/dev/null
 # $VOICE_PUBLISH_ARGS는 빈 값이면 인수 0개, --publish면 인수 1개로 확장된다.
-ExecStart=/data/hoodseek/bin/hoodseek-voice-observer --sensevoice-dir ${SENSEVOICE_MODEL_DIR} --pulse-source ${MIC} --vad-model ${VAD_MODEL} --core-host ${CORE_HOST} --core-port ${CORE_PORT} $VOICE_PUBLISH_ARGS
+# $VOICE_VAD_ARGS는 Silero 갇힘 대응 옵션이다. 비었거나 env에 없으면 인수 0개(기존 동작).
+# $VOICE_BOOTH_ARGS는 부스 env에서만 켜는 연속 소음 옵션이다. 비었거나 없으면 기존 동작.
+ExecStart=/data/hoodseek/bin/hoodseek-voice-observer --sensevoice-dir ${SENSEVOICE_MODEL_DIR} --pulse-source ${MIC} --vad-model ${VAD_MODEL} --core-host ${CORE_HOST} --core-port ${CORE_PORT} $VOICE_PUBLISH_ARGS $VOICE_VAD_ARGS $VOICE_BOOTH_ARGS
 Restart=always
 RestartSec=1
 StandardOutput=journal

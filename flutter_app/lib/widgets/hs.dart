@@ -668,6 +668,60 @@ class _ArcPainter extends CustomPainter {
       oldDelegate.dashed != dashed;
 }
 
+/// 후드 케어 표시용 후드 그림 (#264 목업, viewBox 24). Material 아이콘에 레인지 후드가 없어 직접 그린다.
+/// 안전 색이 아닌 [Hs.t1] 선이다. [detail]은 큰 배지용으로 덕트 윗변과 아래 두 줄을 더 그린다.
+class HoodIcon extends StatelessWidget {
+  const HoodIcon({super.key, required this.size, this.detail = false});
+
+  final double size;
+  final bool detail;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _HoodPainter(detail));
+}
+
+class _HoodPainter extends CustomPainter {
+  const _HoodPainter(this.detail);
+
+  final bool detail;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24);
+    // 덕트 양옆과 갓(사다리꼴).
+    final path = Path()
+      ..moveTo(9, 3)
+      ..lineTo(9, 8)
+      ..lineTo(4, 15)
+      ..lineTo(20, 15)
+      ..lineTo(15, 8)
+      ..lineTo(15, 3)
+      ..moveTo(9, 8)
+      ..lineTo(15, 8);
+    if (detail) {
+      path
+        ..moveTo(9, 3)
+        ..lineTo(15, 3)
+        ..moveTo(7.5, 18.5)
+        ..lineTo(16.5, 18.5)
+        ..moveTo(9, 21)
+        ..lineTo(15, 21);
+    }
+    canvas.drawPath(
+        path,
+        Paint()
+          ..color = Hs.t1
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = detail ? 1.6 : 2
+          ..strokeJoin = StrokeJoin.round
+          ..strokeCap = StrokeCap.round);
+  }
+
+  @override
+  bool shouldRepaint(_HoodPainter oldDelegate) => oldDelegate.detail != detail;
+}
+
 /// 둥근 큰 버튼 (높이 72). [primary]가 아니면 흰 바탕 + 회색 테두리.
 class HsButton extends StatelessWidget {
   const HsButton({

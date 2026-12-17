@@ -3,7 +3,6 @@
   "P_T_danger": 26.5,
   "P_T_high": 21.88,
   "P_T_mid": 17.46,
-  "P_T_ref_c": 23.0,
   "P_tsize": 0.49,
   "P_PM_smoke": 50,
   "P_PM_warn": 30,
@@ -28,5 +27,6 @@
   "P_fan_min_mid": 2,
   "P_fan_min_high": 3,
   "P_ind_max_absent": 1,
-  "P_alert_hold_s": 1
+  "P_alert_hold_s": 1,
+  "P_T_ref_c": 23.0
 }

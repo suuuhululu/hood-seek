@@ -18,6 +18,7 @@ LEAD_S, TRAIL_S = 0.120, 0.200
 TARGET_RMS_DB = -20.0  # 차임 본체 RMS. 수현 님 음성 클립의 말하는 구간 RMS는 약 −16.7 dBFS — 순음은 같은 RMS라도
                        # 더 크게 들리고 정상 조리 중에 울리므로 조금 작게 둔다
 PEAK_MAX = 0.70        # 약 −3.1 dBFS를 넘지 않게
+WARNING_RMS_DB = -16.06  # WARNING만: 통합 라우드니스 −17.0 LUFS가 되는 RMS (pyloudnorm으로 맞춤)
 
 
 def note(freq, dur, harmonics=((1, 1.0), (2, 0.18), (3, 0.06)), attack=0.006, decay=4.5):
@@ -32,13 +33,13 @@ def note(freq, dur, harmonics=((1, 1.0), (2, 0.18), (3, 0.06)), attack=0.006, de
     return out
 
 
-def chime(notes, gap, **note_options):
+def chime(notes, gap, rms_db=TARGET_RMS_DB, **note_options):
     body = []
     for freq, dur in notes:
         body += note(freq, dur, **note_options) + [0.0] * int(RATE * gap)
     body = body[: len(body) - int(RATE * gap)]
     rms = math.sqrt(sum(x * x for x in body) / len(body))
-    gain = 10 ** (TARGET_RMS_DB / 20) / rms
+    gain = 10 ** (rms_db / 20) / rms
     gain = min(gain, PEAK_MAX / max(abs(x) for x in body))
     body = [x * gain for x in body]
     return [0.0] * int(RATE * LEAD_S) + body + [0.0] * int(RATE * TRAIL_S)
@@ -59,8 +60,9 @@ if __name__ == "__main__":
     write(out / "CAUTION.wav", chime([(659.25, 0.26), (880.00, 0.34)], gap=0.04))
     # 기존 WARNING 상행 차임은 앱 기동음으로 보존한다.
     write(out / "APP_START.wav", chime([(783.99, 0.18), (1046.50, 0.18), (1318.51, 0.30)], gap=0.03))
-    # 새 WARNING: 같은 높이의 전자음을 네 번 반복한다.
-    write(out / "WARNING.wav", chime([(720.0, 0.18)] * 4, gap=0.09,
+    # 새 WARNING: 같은 높이의 전자음을 네 번 반복한다. D-059부터 정상 조리 중에는 울리지 않는 경고라
+    # 차임 기준(−20 dB RMS)보다 키워 경고 음성·결과 음성과 같은 −17 LUFS로 맞춘다 (12/7).
+    write(out / "WARNING.wav", chime([(720.0, 0.18)] * 4, gap=0.09, rms_db=WARNING_RMS_DB,
         harmonics=((1, 1.0), (3, 0.22), (5, 0.06)), attack=0.008, decay=1.6))
 
     # TOUCH_FEEDBACK V5: 키보드를 가볍게 누르는 인상을 목표로 짧고 작은 소프트 탭을 합성한다.

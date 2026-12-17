@@ -69,7 +69,7 @@ int main() {
   out.hazard = Hazard::kDanger;
   out.t_metric = 31.25;
   out.reasons = {Reason::kSmoke, Reason::kTempDanger};
-  out.voice = VoiceResult{CommandKind::kIndOn, std::nullopt, false, RejectReason::kLocked};
+  out.voice = VoiceResult{CommandKind::kIndOn, std::nullopt, false, RejectReason::kLocked, 1};
   out.lock_release_left_s = 4;
   in.pm_saturated = true;
   row = csv_row({7, 3500, 3, 1700000003000, true, 0, 41, 230, 2, in, out, true, true});
@@ -86,7 +86,7 @@ int main() {
   expect(column(row, index_of("pm_saturated")) == "1", "SPS30 포화");
 
   // voice IND_SET은 목표 단수를 남긴다 (D-062, state v4)
-  out.voice = VoiceResult{CommandKind::kIndSet, 2, true, std::nullopt};
+  out.voice = VoiceResult{CommandKind::kIndSet, 2, true, std::nullopt, 2};
   row = csv_row({8, 4000, 4, 1700000004000, true, 0, 12, 200, 2, in, out, true, true});
   expect(columns(row) == n, "IND_SET도 열 수가 같음");
   expect(column(row, index_of("voice_intent")) == "IND_SET", "voice IND_SET");

@@ -16,6 +16,16 @@
 
 ## 데모
 
+**홍보 영상:** [본편 (84초)](https://youtu.be/n5ImnipQqCU) · [숏폼 (36초)](https://youtube.com/shorts/ukljv724p8A) — 파일: [본편 mp4](docs/assets/2026-11-23-promo-main.mp4) · [숏폼 mp4](docs/assets/2026-11-23-promo-short.mp4)
+
+<p align="center">
+  <a href="https://youtu.be/n5ImnipQqCU">
+    <img src="docs/assets/06-promo.gif" width="720" alt="HOOD&SEEK 홍보 영상 미리보기: 사람이 없을 때 고양이가 다가오면 인덕션(시뮬레이터)을 잠그고, 과열과 과한 연기가 겹치면 끄고, 판단 보드 전원이 꺼져도 스스로 끄는 장면">
+  </a>
+</p>
+
+홍보 영상의 기기와 앱 화면은 펌웨어·앱 코드와 실제 화면을 바탕으로 다시 그린 재현 그래픽입니다.
+
 **시연 영상 (3분):** [youtu.be/PRvTln311Lc](https://youtu.be/PRvTln311Lc)
 
 <table>
@@ -213,7 +223,7 @@ HOOD-SEEK/
 ├── .github/       # CI 워크플로, 이슈·PR 템플릿, CODEOWNERS
 ├── safety_core/   # Pi 4 SafetyCore — 유일한 판정 (C++17)
 ├── profiles/      # 판정 파라미터 default.json (코드에 숫자를 박지 않음)
-├── contracts/     # TCP 메시지 스키마 5종(state v4 · ui_cmd v2 · voice v1·2 · vision·hello v1) + examples + validate.py
+├── contracts/     # TCP 메시지 스키마 5종(state v5 · ui_cmd v2 · voice v1·2 · vision·hello v1) + examples + validate.py
 ├── vision_node/   # Pi 5 카메라 관측 보고 (C++17, ECO.AI YOLOX)
 ├── voice_node/    # Pi 5 음성 명령 → intent 보고 (C++17, 발행은 기본 끔)
 ├── flutter_app/   # Pi 5 대시보드(15.8인치 158TF3, 1920×1080) — state 표시 + ui_cmd 전송
@@ -290,7 +300,7 @@ Must 시나리오 8개를 E2E로 3회 통과했습니다(2026-10-26 ~ 10-27). �
 | G7 코드 프리즈·제출 | 코드 프리즈·태그·README, 제출 | 10/27 ~ 10/28 | 완료 |
 | G8 라이브 시연 | 시연 안정화, 발표·Q&A 리허설(풀 리허설 6회) | 10/29 ~ 11/6 | 완료 |
 | G9 결선 | 심사 발표 6분 + 현장 시연 4분(6장면 모두 진행) | 11/6 | 완료 — **전체 대상(산업통상부 장관상)**, 11/16 발표 |
-| G10 수상팀 전시 | 2026 코리아 테크 페스티벌 전시(팀원 1명 이상 참석 필수, 불참 시 수상 취소될 수 있음) | 12/9 ~ 12/11 | 예정 |
+| G10 수상팀 전시 | 2026 코리아 테크 페스티벌 전시(팀원 1명 이상 참석 필수, 불참 시 수상 취소될 수 있음) | 12/9 ~ 12/11 | 완료(D-073, 기록 #286) |
 
 **결선 결과 (2026-11-16 발표):** 자유공모 · 스마트 가전 · 자동차/모빌리티 세 부문 전체 **대상, 산업통상부 장관상**을 받았습니다(스마트 가전 부문 출전, [공지](https://www.eswcontest.or.kr/community/notice.php?ptype=view&idx=5675&page=&code=notice)).
 
@@ -315,6 +325,21 @@ Must 시나리오 8개를 E2E로 3회 통과했습니다(2026-10-26 ~ 10-27). �
 - [발표 자료 PDF](docs/assets/2026-11-06-final-presentation.pdf) — 결선 발표 22쪽
 - [발표·시연 대본](docs/2026-11-06-final-script.md) — 발표 6분 + 시연 4분에 쓴 판
 - [시연 영상 (3분)](https://youtu.be/PRvTln311Lc) — 제출 영상
+- [홍보 영상 (84초)](https://youtu.be/n5ImnipQqCU) · [숏폼 (36초)](https://youtube.com/shorts/ukljv724p8A) — 수상 뒤 만든 홍보 영상
+
+**수상팀 전시 (12/9 ~ 12/11)**
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/2026-12-09-booth-leaflet-inside.jpg" width="400" alt="부스 리플렛 목업: 접은 표지와 펼친 안쪽면(Why · Features · Safety)"><br>접은 표지 · 안쪽면</td>
+    <td align="center"><img src="docs/assets/2026-12-09-booth-leaflet-outside.jpg" width="400" alt="부스 리플렛 목업: 펼친 바깥면(음성 명령 · 만든 사람들 · 표지)"><br>바깥면</td>
+  </tr>
+</table>
+
+- [부스 리플렛 PDF](docs/assets/2026-12-09-booth-leaflet.pdf) — 부스에서 나눠 준 A4 가로 3단 접지 리플렛의 인쇄 파일(1쪽 바깥면 · 2쪽 안쪽면, 재단 여백 3 mm와 재단 표시 포함). 위 그림은 이 파일을 면별로 잘라 만든 목업입니다. 리플렛의 「인덕션」은 LED 판 쿡탑 시뮬레이터입니다. 리플렛 본문에는 시뮬레이터 표기가 없습니다(인쇄해 나눠 준 판을 그대로 둠)
+  - 안쪽 첫 면 통계의 출처: 6.8건은 [BRD](docs/2026-10-19-brd-v0.1.md) E1, 29.2 %는 [결선 대본](docs/2026-11-06-final-script.md) 2쪽(「2025년 조사」), 54/107건은 홍보 영상 자막(`docs/assets/2026-11-23-promo-main.srt`, 「107건 중 54건」). 리플렛에 함께 인쇄한 조사 기관 · 기간(「농림축산식품부, 2025년 조사」, 「서울시 소방재난본부, 2019.1 ~ 2021.11」)의 원 자료는 저장소에 없습니다. BRD E3의 서울시 소방재난본부 자료는 2019년 한 해 통계라 54/107건의 근거가 아닙니다
+- [VIP 시연 대본](docs/2026-12-11-vip-demo-script.md) — 12/11 VIP 시연에서 발표한 판
+- [수상팀 인터뷰 답변](docs/2026-12-11-award-interview-answers.md) — 예상 질문 3개에 준비한 답변
 
 **설계·판정 기준**
 
@@ -349,8 +374,10 @@ Must 시나리오 8개를 E2E로 3회 통과했습니다(2026-10-26 ~ 10-27). �
 ## 라이선스와 공개본
 
 - Team Ro92n이 작성한 코드와 문서는 [MIT 라이선스](LICENSE)로 공개합니다. 저장소에 포함된 외부 코드·글꼴·음원은 각자의 라이선스를 따르며 [THIRD_PARTY.md](THIRD_PARTY.md)에 정리했습니다.
-- 데모 GIF와 발표 자료 PDF(`docs/assets/`)에는 LG전자 로고가, 발표 자료와 대본에는 ThinQ 표기가 나옵니다(D-068 · D-070). 로고와 ThinQ는 LG전자의 상표이며, 발표 자료 PDF에 박힌 LG 글꼴(쓴 글자만)과 함께 MIT 라이선스 대상이 아닙니다.
-- 공개 저장소 [`lambdaramji/2026ESWContest_smart_Ro92n`](https://github.com/lambdaramji/2026ESWContest_smart_Ro92n)는 비공개 개발 저장소의 태그를 한 커밋씩 옮긴 것입니다(D-064). 첫 커밋은 `v1.0.0-submission`(2026-10-27 코드 프리즈) 제출본이고, 그 위의 `v1.1.0`은 11/6 결선 기준 최종 정리(결선 묶음 기록 D-069, 리허설 · 결선 기록), `v1.1.1`은 CI의 Flutter 버전 고정(앱 코드 변경 없음)입니다. 처음 이름 `HOOD-and-SEEK`로 들어와도 GitHub가 새 이름으로 넘겨 줍니다. 시연 영상은 [youtu.be/PRvTln311Lc](https://youtu.be/PRvTln311Lc)입니다.
+- 데모 GIF와 발표 자료 PDF(`docs/assets/`)에는 LG전자 로고가, 발표 자료와 대본에는 ThinQ 표기가 나옵니다(D-068 · D-070). 로고와 ThinQ는 각 권리자의 상표이며, 발표 자료 PDF에 박힌 LG 글꼴(쓴 글자만)과 함께 MIT 라이선스 대상이 아닙니다.
+- 홍보 영상(`docs/assets/06-promo.gif`, `2026-11-23-promo-*.mp4`)에는 LG전자 로고와 LG EI 글꼴로 쓴 글자가 나옵니다(글꼴 파일은 들어 있지 않음). LG전자에 문의해 받은 답변을 근거로 사용했으며(D-071), 로고와 글꼴은 각 권리자의 자산으로 MIT 라이선스 대상이 아닙니다. 배경음악은 제작 과정에서 코드로 합성한 음원이고, 안내 음성은 저장소의 AI 합성 음성(`flutter_app/assets/audio/`)입니다.
+- 부스 리플렛 PDF와 목업(`docs/assets/2026-12-09-booth-leaflet*`)의 글자는 LG EI 글꼴로 썼습니다. PDF는 글자를 모두 윤곽선으로 바꿨고 목업은 그림이라, 글꼴 데이터는 들어 있지 않습니다. LG전자 로고는 없습니다. 글꼴의 모양은 LG전자의 자산으로 MIT 라이선스 대상이 아닙니다.
+- 공개 저장소 [`lambdaramji/2026ESWContest_smart_Ro92n`](https://github.com/lambdaramji/2026ESWContest_smart_Ro92n)는 비공개 개발 저장소의 태그를 한 커밋씩 옮긴 것입니다(D-064). 첫 커밋은 `v1.0.0-submission`(2026-10-27 코드 프리즈) 제출본이고, 그 위의 `v1.1.0`은 11/6 결선 기준 최종 정리(결선 묶음 기록 D-069, 리허설 · 결선 기록), `v1.1.1`은 CI의 Flutter 버전 고정(앱 코드 변경 없음), `v1.2.0`은 12/9 ~ 12/11 2026 코리아 테크 페스티벌 전시 개선판과 전시 뒤 정리(state v 5 D-072, 음성 · 비전 · 후드 케어 개선, 부스 운영 스크립트 `deploy/booth/`, 전시 운영 기록 D-073)입니다. 처음 이름 `HOOD-and-SEEK`로 들어와도 GitHub가 새 이름으로 넘겨 줍니다. 시연 영상은 [youtu.be/PRvTln311Lc](https://youtu.be/PRvTln311Lc)입니다.
 - 문서 속 `#번호`(이슈·PR) 링크와 커밋 해시는 비공개 개발 저장소 기준이라 공개 저장소에서는 열리지 않습니다. 사용을 마친 문서를 모아 둔 아카이브(`docs/archive/`·`inbox/archive/`)는 공개본에 넣지 않아, 그쪽을 가리키는 링크도 열리지 않습니다. 팀원별 기여는 [CONTRIBUTORS.md](CONTRIBUTORS.md)와 커밋의 공동 작성자 표기로 확인할 수 있습니다.
 
 ## 감사·참고

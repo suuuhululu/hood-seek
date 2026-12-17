@@ -491,27 +491,36 @@ class ConditionBars extends StatelessWidget {
       );
 }
 
-/// 오른쪽 대화상자 (770×700): 자리 비움 경고와 반려동물 잠금. 카메라 판정 패널을 함께 강조한다.
+/// 오른쪽 대화상자 (770×700): 자리 비움 경고와 반려동물 잠금(카메라 판정 패널을 함께 강조),
+/// 센서 고장, 후드 케어 청소 알림(무채색, 패널 강조 없음 — #264).
 class SideAlert extends StatelessWidget {
   const SideAlert({
     super.key,
     required this.tone,
-    required this.icon,
+    this.icon,
+    this.badge,
     required this.title,
     required this.body,
     required this.chips,
     this.primary,
+    this.closeLabel = '확인',
     required this.onClose,
-  });
+  }) : assert(icon != null || badge != null);
 
   final Tone tone;
-  final IconData icon;
+  final IconData? icon;
+
+  /// [icon] 대신 배지 안에 그릴 것. Material 아이콘에 없는 그림에 쓴다 (후드 케어 청소 알림의 후드 그림, #264).
+  final Widget? badge;
   final String title;
   final String body;
   final List<Widget> chips;
 
   /// 없으면 「확인」만 둔다 — 반려동물 잠금처럼 Core가 알아서 푸는 창 (정인 10/26).
   final Widget? primary;
+
+  /// 아래 버튼 문구. 후드 케어 청소 알림만 「일주일 뒤 알림」으로 바꾼다.
+  final String closeLabel;
   final VoidCallback onClose;
 
   @override
@@ -546,7 +555,8 @@ class SideAlert extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _IconBadge(tone: tone, icon: icon, size: 112),
+                          _IconBadge(
+                              tone: tone, icon: icon, size: 112, child: badge),
                           const SizedBox(height: 24),
                           Text(title,
                               style: hs(44,
@@ -570,7 +580,8 @@ class SideAlert extends StatelessWidget {
                       primary!,
                       const SizedBox(height: 12),
                     ],
-                    HsButton(label: '확인', primary: false, onPressed: onClose),
+                    HsButton(
+                        label: closeLabel, primary: false, onPressed: onClose),
                   ],
                 ),
               ],
@@ -606,11 +617,14 @@ class PanelHighlight extends StatelessWidget {
 
 class _IconBadge extends StatelessWidget {
   const _IconBadge(
-      {required this.tone, required this.icon, required this.size});
+      {required this.tone, required this.icon, required this.size, this.child});
 
   final Tone tone;
-  final IconData icon;
+  final IconData? icon;
   final double size;
+
+  /// [icon] 대신 그릴 것(가운데).
+  final Widget? child;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -624,9 +638,12 @@ class _IconBadge extends StatelessWidget {
                 color: tone.main.withValues(alpha: 0.08), spreadRadius: 12),
           ],
         ),
-        child: Icon(icon,
-            size: size / 2,
-            color: tone == Tone.normal ? const Color(0xFF1F9E63) : tone.main),
+        child: child == null
+            ? Icon(icon,
+                size: size / 2,
+                color:
+                    tone == Tone.normal ? const Color(0xFF1F9E63) : tone.main)
+            : Center(child: child),
       );
 }
 

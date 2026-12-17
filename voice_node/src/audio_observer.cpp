@@ -18,6 +18,7 @@ struct SherpaOnnxOfflineRecognizer;
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -59,6 +60,33 @@ struct Stats {
   float peak_dbfs = -std::numeric_limits<float>::infinity();
 };
 
+// Silero v6.2 갇힘 대응(기본 꺼짐). 고정 whisper.cpp의 스트리밍 Silero는 상태를 0으로 초기화한
+// 직후의 입력에 따라 「말소리 아님」에 갇히고, 소리가 이어지면 무음을 거쳐도 다시 초기화될 때까지
+// 풀리지 않는다(2026-12-01 Pi 5 재현). 초기화는 ASR 뒤에만 일어나므로 갇히면 ASR도 없다.
+struct VadGuard {
+  int stuck_frames = 0;               // 대기 중 확률 < stuck_prob가 이만큼 이어지면 다시 초기화(0=꺼짐)
+  float stuck_prob = 0.1f;
+  bool keep_state_after_asr = false;  // ASR 뒤 초기화를 하지 않는다(갇힘의 계기를 없앤다)
+  // 초기화 직후 첫 입력이 큰 소리면 갇히므로, 초기화마다 0 프레임을 이만큼 넣어 상태를 데운다
+  // (0=꺼짐). 이 프레임은 SpeechVad·통계·frame 번호에 넣지 않는다.
+  int prime_frames = 0;
+  int low_run = 0;
+};
+VadGuard vad_guard;
+
+// 관측기의 Silero 초기화는 모두 이 함수를 지난다(모델 읽기 직후·입력 전환·캡처 끊김·ASR 뒤·갇힘).
+void reset_vad(whisper_vad_context* vad_ctx) {
+  whisper_vad_reset_state(vad_ctx);
+  static const AudioFrame zero{};
+  for (int i = 0; i < vad_guard.prime_frames; ++i)
+    if (!whisper_vad_detect_speech_no_reset(vad_ctx, zero.data(), kFrameSamples))
+      throw std::runtime_error("streaming VAD priming failed");
+}
+
+void reset_vad_after_asr(whisper_vad_context* vad_ctx) {
+  if (!vad_guard.keep_state_after_asr) reset_vad(vad_ctx);
+}
+
 struct Quality {
   float normal = std::numeric_limits<float>::quiet_NaN();
   float raising = std::numeric_limits<float>::quiet_NaN();
@@ -91,11 +119,222 @@ const char* intent_name(Intent intent) {
   throw std::runtime_error("invalid internal intent");
 }
 
+// SenseVoice 한 번의 전사 결과. 판정에는 text와 V3 보호용 토큰·시각만 쓴다.
+struct SenseOut {
+  std::string text, token_ms;
+  std::vector<std::string> tokens;
+  std::vector<float> token_times;
+  std::int64_t asr_ms = 0;
+};
+
+// 전사할 구간 하나와 그 기한. 기한(발화 끝 + 5 s)은 대기열에서 기다려도 늘지 않는다.
+struct AsrJob {
+  int id = 0;
+  VadResult segment;
+  Clock::time_point utterance_end, deadline, queued, launched;
+  int overlap_samples = 0;  // E2로 앞에 붙인 앞 구간 끝의 표본 수
+};
+
+// 부스 옵션(기본 꺼짐). 기본 경로는 ASR 동안 마이크 입력을 버린다(appsink drop, ASR 뒤 폐기).
+// V3로 4초에서 자르면 남은 부분과 ASR 시간만큼이 빠져 「하이엘지 / 인덕션 꺼」가 갈린다.
+// E1: 전사를 작업 스레드 하나에서 하고, 메인 스레드는 캡처·VAD·판정·로그·송신을 계속한다.
+//     대기열은 1칸이며 넘치면 오래된 구간을 버린다. 판정·송신은 지금과 같은 메인 스레드다.
+//     Core는 받은 시각부터 5 s 만료를 세므로, 발화 끝에서 max_age가 지난 결과는 여기서 버린다.
+// E2: V3로 잘린 구간이 실행 명령을 내지 않았으면 그 끝 overlap_samples를 이어지는 다음 구간
+//     앞에 붙여 다시 듣는다. 실행 명령을 냈거나 오래돼 버렸으면 붙이지 않아 한 발화가 두 번
+//     실행되지 않는다.
+struct AsyncAsr {
+  bool enabled = false;
+  int overlap_samples = 0;  // 0이면 E2 꺼짐
+  int max_age_ms = 3000;
+  std::optional<AsrJob> running;
+  std::future<SenseOut> result;
+  std::optional<AsrJob> waiting;
+  std::vector<float> running_tail;  // 전사 중인 잘린 구간의 끝
+  std::vector<float> split_tail;    // 실행 명령 없이 끝난 바로 앞 잘린 구간의 끝
+  bool chain_broken = false;        // 대기열에서 구간을 버려 앞뒤가 이어지지 않는다
+  int queue_drops = 0;
+};
+AsyncAsr async_asr;
+
+#ifdef HOOD_SEEK_WITH_SENSEVOICE
+SenseOut run_sensevoice(const SherpaOnnxOfflineRecognizer* sensevoice, const std::vector<float>& samples) {
+  SenseOut out;
+  const auto started = Clock::now();
+  std::unique_ptr<const SherpaOnnxOfflineStream, decltype(&SherpaOnnxDestroyOfflineStream)> stream(
+      SherpaOnnxCreateOfflineStream(sensevoice), SherpaOnnxDestroyOfflineStream);
+  if (!stream) throw std::runtime_error("SenseVoice stream creation failed");
+  SherpaOnnxAcceptWaveformOffline(stream.get(), kSampleRate, samples.data(), static_cast<int>(samples.size()));
+  SherpaOnnxDecodeOfflineStream(sensevoice, stream.get());
+  std::unique_ptr<const SherpaOnnxOfflineRecognizerResult,
+                  decltype(&SherpaOnnxDestroyOfflineRecognizerResult)> result(
+      SherpaOnnxGetOfflineStreamResult(stream.get()), SherpaOnnxDestroyOfflineRecognizerResult);
+  if (!result || !result->text) throw std::runtime_error("SenseVoice result missing");
+  out.text = result->text;
+  for (int i = 0; result->timestamps && i < result->count; ++i) {
+    out.token_ms += (i ? "," : "") + std::to_string(std::lround(result->timestamps[i] * 1000));
+    out.token_times.push_back(result->timestamps[i]);
+    out.tokens.emplace_back(result->tokens_arr && result->tokens_arr[i] ? result->tokens_arr[i] : "");
+  }
+  out.asr_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+  return out;
+}
+
+// 전사 결과를 분류·기록·송신한다. 실행 명령으로 처리했으면(보냈거나 오래돼 버림) true.
+// 옵션이 모두 꺼져 있으면 로그 줄은 이전과 같다.
+bool finish_sensevoice(const AsrJob& job, const SenseOut& out, Stats& stats, VoiceTcpClient* link,
+                       const Quality& quality, bool split_long) {
+  const auto& segment = job.segment;
+  const auto& text = out.text;
+  // 호출어·문장 경계·대상·동작을 확인하고 같은 규칙으로 송신 직전에 재검사한다.
+  const auto command = hi_lg::classify(text);
+  const bool valid = command.intent != "DROP";
+  if (valid) ++stats.candidates;
+  // V3: 끝이 잘린 구간의 실행 명령은 NONE으로 보고 송신하지 않는다. 송신 직전 재분류는
+  // 잘림을 모르므로 NONE을 보내지 않고 송신 자체를 건너뛰어 wire와 로그가 갈리지 않게 한다.
+  const char* guard = segment.split == SplitCut::None ? nullptr :
+      split_guard(command.intent, out.tokens, out.token_times,
+                  static_cast<float>(segment.samples.size()) / kSampleRate);
+  // E2: 앞 구간 끝을 붙인 구간은 호출어와 명령이 서로 다른 발화일 수 있다. 인덕션을 켜거나
+  // 올리는 명령은 V3 잘린 구간과 같이 막는다.
+  if (!guard && job.overlap_samples > 0 && (command.intent == "IND_ON" || command.intent == "IND_UP"))
+    guard = "raise_blocked";
+  const auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - job.utterance_end).count();
+  const bool executable = valid && command.intent != "NONE" && !guard;
+  const bool stale = async_asr.enabled && executable && age_ms > async_asr.max_age_ms;
+  std::cout << "event=asr index=" << job.id << " model=sensevoice samples=" << segment.samples.size()
+            << " asr_ms=" << out.asr_ms << " initial_text=" << std::quoted(text)
+            << " text=" << std::quoted(text)
+            << " conf=unavailable wire_conf=0 quality=asr_unscored retry_status=not_applicable"
+            << " intent=" << (guard ? "NONE" : command.intent)
+            << " parser_reason=" << command.reason
+            << " activation_similarity=" << command.activation
+            << " target_similarity=" << command.target
+            << " action_similarity=" << command.action
+            << " level_similarity=" << command.level_similarity;
+  if (valid && !guard && command.intent == "FAN_SET") std::cout << " value=" << command.value;
+  if (!command.normalized.empty())
+    std::cout << " normalized_text=" << std::quoted(command.normalized);
+  if (link) std::cout << " link_connected=" << link->connected() << " link_lines=" << link->received_lines();
+  std::cout << " end_to_intent_ms=" << age_ms
+            << " intent_monotonic_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   Clock::now().time_since_epoch()).count()
+            << " expired=" << (Clock::now() >= job.deadline);
+  if (!valid) {
+    std::cout << " disposition=drop_text";
+  } else if (guard) {
+    std::cout << " disposition=split_guard";
+  } else if (stale) {
+    std::cout << " disposition=stale age_ms=" << age_ms;
+  } else if (quality.publish) {
+    const auto result = link->publish(job.id, text, 0, true, job.deadline);
+    if (result == PublishResult::Sent) ++stats.transmitted;
+    std::cout << " disposition=" << publish_name(result)
+              << " wire_intent=" << command.intent
+              << " publish_policy=hi_lg_v1 fan_on_default=" << command.default_fan_on
+              << " end_to_send_ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - job.utterance_end).count();
+  } else {
+    std::cout << " disposition=observation_only";
+  }
+  if (split_long) {
+    std::cout << " token_ms=" << std::quoted(out.token_ms) << " vad_split=" << (segment.split != SplitCut::None)
+              << " split_guard=" << (guard ? guard : "none");
+    if (guard) std::cout << " guarded_intent=" << command.intent;
+  }
+  if (async_asr.enabled)
+    std::cout << " asr_async=1 queue_ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(job.launched - job.queued).count()
+              << " overlap_ms=" << job.overlap_samples * 1000 / kSampleRate
+              << " continues_split=" << segment.continues_split;
+  std::cout << '\n';
+  return executable;
+}
+
+void complete_async(const AsrJob& job, const SenseOut& out, Stats& stats, VoiceTcpClient* link,
+                    const Quality& quality, bool split_long) {
+  const bool executed = finish_sensevoice(job, out, stats, link, quality, split_long);
+  async_asr.split_tail.clear();
+  if (!executed) async_asr.split_tail.swap(async_asr.running_tail);
+  async_asr.running_tail.clear();
+}
+
+void launch_async(AsrJob job, Stats& stats, const SherpaOnnxOfflineRecognizer* sensevoice, VoiceTcpClient* link,
+                  const Quality& quality, bool split_long, bool inline_run) {
+  auto& a = async_asr;
+  auto& samples = job.segment.samples;
+  if (a.overlap_samples && job.segment.continues_split && !a.chain_broken && !a.split_tail.empty()) {
+    samples.insert(samples.begin(), a.split_tail.begin(), a.split_tail.end());
+    job.overlap_samples = static_cast<int>(a.split_tail.size());
+  }
+  a.split_tail.clear();
+  a.chain_broken = false;
+  a.running_tail.clear();
+  if (a.overlap_samples && job.segment.split != SplitCut::None) {
+    const auto n = std::min<std::size_t>(static_cast<std::size_t>(a.overlap_samples), samples.size());
+    a.running_tail.assign(samples.end() - static_cast<std::ptrdiff_t>(n), samples.end());
+  }
+  job.id = ++stats.utterances;
+  ++stats.asr_calls;
+  job.launched = Clock::now();
+  std::cout << "event=asr_started index=" << job.id << " model=sensevoice samples=" << samples.size()
+            << " asr_async=1 overlap_ms=" << job.overlap_samples * 1000 / kSampleRate << '\n';
+  if (inline_run) {
+    complete_async(job, run_sensevoice(sensevoice, samples), stats, link, quality, split_long);
+    return;
+  }
+  a.running = std::move(job);
+  a.result = std::async(std::launch::async, run_sensevoice, sensevoice, std::cref(a.running->segment.samples));
+}
+
+// 끝난 전사를 처리하고 대기 중인 구간을 시작한다. wait이면 남은 전사가 모두 끝날 때까지 기다린다.
+void poll_async(Stats& stats, const SherpaOnnxOfflineRecognizer* sensevoice, VoiceTcpClient* link,
+                const Quality& quality, bool split_long, bool wait) {
+  auto& a = async_asr;
+  while (a.running) {
+    if (!wait && a.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    const auto out = a.result.get();  // 작업 스레드의 예외는 여기서 다시 던져진다.
+    const auto job = std::move(*a.running);
+    a.running.reset();
+    if (stopping) {
+      a.waiting.reset();
+      return;
+    }
+    complete_async(job, out, stats, link, quality, split_long);
+    if (a.waiting) {
+      auto next = std::move(*a.waiting);
+      a.waiting.reset();
+      launch_async(std::move(next), stats, sensevoice, link, quality, split_long, false);
+    }
+  }
+}
+
+void enqueue_async(AsrJob job, Stats& stats, const SherpaOnnxOfflineRecognizer* sensevoice, VoiceTcpClient* link,
+                   const Quality& quality, bool split_long) {
+  auto& a = async_asr;
+  if (!a.running) {
+    launch_async(std::move(job), stats, sensevoice, link, quality, split_long, false);
+    return;
+  }
+  if (a.waiting) {
+    // 새 구간이 더 신선하다. 오래된 쪽을 버리고, 앞뒤가 끊겼으므로 E2 겹침도 붙이지 않는다.
+    ++a.queue_drops;
+    a.chain_broken = true;
+    std::cout << "event=asr_queue_drop samples=" << a.waiting->segment.samples.size()
+              << " drops=" << a.queue_drops << '\n';
+  }
+  a.waiting = std::move(job);
+}
+#endif
+
 bool consume_frame(const AudioFrame& frame, SpeechVad& vad, whisper_vad_context* vad_ctx, whisper_context* ctx,
                    whisper_context* fallback_ctx, const SherpaOnnxOfflineRecognizer* sensevoice,
                    Stats& stats, bool live, VoiceTcpClient* link, const Quality& quality,
                    Clock::time_point frame_end) {
   if (link) link->service();
+#ifdef HOOD_SEEK_WITH_SENSEVOICE
+  if (async_asr.enabled && live) poll_async(stats, sensevoice, link, quality, vad.split_long(), false);
+#endif
   ++stats.frames;
   const float dbfs = frame_dbfs(frame);
   stats.peak_dbfs = std::max(stats.peak_dbfs, dbfs);
@@ -109,7 +348,18 @@ bool consume_frame(const AudioFrame& frame, SpeechVad& vad, whisper_vad_context*
   stats.vad_us += vad_us;
   stats.max_vad_us = std::max(stats.max_vad_us, static_cast<std::int64_t>(vad_us));
   const float probability = whisper_vad_probs(vad_ctx)[0];
-  const auto segment = vad.push(frame, probability);
+  auto segment = vad.push(frame, probability);
+  if (vad_guard.stuck_frames) {
+    if (!vad.active() && probability < vad_guard.stuck_prob) {
+      if (++vad_guard.low_run >= vad_guard.stuck_frames) {
+        reset_vad(vad_ctx);
+        vad_guard.low_run = 0;
+        std::cout << "event=vad_state_reset reason=stuck frame=" << stats.frames << '\n';
+      }
+    } else {
+      vad_guard.low_run = 0;
+    }
+  }
   if (live && stats.frames % 10 == 0) {
     std::cout << "event=audio_level frame=" << stats.frames << " dbfs=" << dbfs
               << " speech_probability=" << probability;
@@ -123,33 +373,36 @@ bool consume_frame(const AudioFrame& frame, SpeechVad& vad, whisper_vad_context*
     std::cout << "event=vad_drop reason=max4s\n";
     return false;
   }
+  if (segment->split != SplitCut::None)
+    std::cout << "event=vad_split frame=" << stats.frames
+              << " cut=" << (segment->split == SplitCut::Gap ? "gap" : "max") << '\n';
+  // 발화 끝은 이 세그먼트를 실제로 끝낸 침묵 길이만큼 앞이다(기본 544 ms, V3로 잘리면 잘린 끝).
   const auto utterance_end = frame_end - std::chrono::milliseconds(
-      kEndSilenceFrames * kFrameSamples * 1000 / kSampleRate);
+      segment->end_quiet_frames * kFrameSamples * 1000 / kSampleRate);
   auto deadline = utterance_end + std::chrono::seconds(5);
   if (sensevoice) {
 #ifdef HOOD_SEEK_WITH_SENSEVOICE
     // SenseVoice에는 Whisper token p/no_speech가 없다. 자모 유사도를 ASR conf로
     // 꾸미지 않고 wire conf=0(미제공)을 사용한다. 실행 허용은 Core 소관이다.
-    const auto id = ++stats.utterances;
+    AsrJob job;
+    job.segment = std::move(*segment);
+    job.utterance_end = utterance_end;
+    job.deadline = deadline;
+    job.queued = Clock::now();
+    if (async_asr.enabled) {
+      // E1: 입력을 버리지 않는다. 마이크는 전사를 작업 스레드에 넘기고 다음 프레임을 계속 받는다.
+      // WAV는 손실 없는 재생이다. 앞 구간 결과가 이미 나와 있으므로 바로 전사한다.
+      if (live) enqueue_async(std::move(job), stats, sensevoice, link, quality, vad.split_long());
+      else launch_async(std::move(job), stats, sensevoice, link, quality, vad.split_long(), true);
+      return !live;
+    }
+    job.id = ++stats.utterances;
     ++stats.asr_calls;
-    std::cout << "event=asr_started index=" << id << " model=sensevoice samples="
-              << segment->samples.size() << '\n';
-    std::string text;
-    std::int64_t asr_ms = 0;
+    std::cout << "event=asr_started index=" << job.id << " model=sensevoice samples="
+              << job.segment.samples.size() << '\n';
+    SenseOut out;
     const auto infer = [&] {
-      const auto started = Clock::now();
-      std::unique_ptr<const SherpaOnnxOfflineStream, decltype(&SherpaOnnxDestroyOfflineStream)> stream(
-          SherpaOnnxCreateOfflineStream(sensevoice), SherpaOnnxDestroyOfflineStream);
-      if (!stream) throw std::runtime_error("SenseVoice stream creation failed");
-      SherpaOnnxAcceptWaveformOffline(stream.get(), kSampleRate, segment->samples.data(),
-                                    static_cast<int>(segment->samples.size()));
-      SherpaOnnxDecodeOfflineStream(sensevoice, stream.get());
-      std::unique_ptr<const SherpaOnnxOfflineRecognizerResult,
-                      decltype(&SherpaOnnxDestroyOfflineRecognizerResult)> result(
-          SherpaOnnxGetOfflineStreamResult(stream.get()), SherpaOnnxDestroyOfflineRecognizerResult);
-      if (!result || !result->text) throw std::runtime_error("SenseVoice result missing");
-      text = result->text;
-      asr_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
+      out = run_sensevoice(sensevoice, job.segment.samples);
       return 0;
     };
     if (link) {
@@ -160,46 +413,10 @@ bool consume_frame(const AudioFrame& frame, SpeechVad& vad, whisper_vad_context*
     }
     if (live) {
       vad.discard_until_silence();
-      whisper_vad_reset_state(vad_ctx);
+      reset_vad_after_asr(vad_ctx);
     }
     if (stopping) return true;
-    // 호출어·문장 경계·대상·동작을 확인하고 같은 규칙으로 송신 직전에 재검사한다.
-    const auto command = hi_lg::classify(text);
-    const bool valid = command.intent != "DROP";
-    if (valid) ++stats.candidates;
-    std::cout << "event=asr index=" << id << " model=sensevoice samples=" << segment->samples.size()
-              << " asr_ms=" << asr_ms << " initial_text=" << std::quoted(text)
-              << " text=" << std::quoted(text)
-              << " conf=unavailable wire_conf=0 quality=asr_unscored retry_status=not_applicable"
-              << " intent=" << command.intent
-              << " parser_reason=" << command.reason
-              << " activation_similarity=" << command.activation
-              << " target_similarity=" << command.target
-              << " action_similarity=" << command.action
-              << " level_similarity=" << command.level_similarity;
-    if (valid && command.intent == "FAN_SET") std::cout << " value=" << command.value;
-    if (!command.normalized.empty())
-      std::cout << " normalized_text=" << std::quoted(command.normalized);
-    if (link) std::cout << " link_connected=" << link->connected() << " link_lines=" << link->received_lines();
-    std::cout << " end_to_intent_ms="
-              << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - utterance_end).count()
-              << " intent_monotonic_ns=" << std::chrono::duration_cast<std::chrono::nanoseconds>(
-                     Clock::now().time_since_epoch()).count()
-              << " expired=" << (Clock::now() >= deadline);
-    if (!valid) {
-      std::cout << " disposition=drop_text";
-    } else if (quality.publish) {
-      const auto result = link->publish(id, text, 0, true, deadline);
-      if (result == PublishResult::Sent) ++stats.transmitted;
-      std::cout << " disposition=" << publish_name(result)
-                << " wire_intent=" << command.intent
-                << " publish_policy=hi_lg_v1 fan_on_default=" << command.default_fan_on
-                << " end_to_send_ms="
-                << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - utterance_end).count();
-    } else {
-      std::cout << " disposition=observation_only";
-    }
-    std::cout << '\n';
+    finish_sensevoice(job, out, stats, link, quality, vad.split_long());
     return true;
 #else
     throw std::runtime_error("SenseVoice support was not enabled at build time");
@@ -336,7 +553,7 @@ bool consume_frame(const AudioFrame& frame, SpeechVad& vad, whisper_vad_context*
   }
   if (live) {
     vad.discard_until_silence();
-    whisper_vad_reset_state(vad_ctx);  // 추론 중 누락된 마이크 구간을 이어 붙이지 않는다.
+    reset_vad_after_asr(vad_ctx);  // 추론 중 누락된 마이크 구간을 이어 붙이지 않는다.
   }
   const auto wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
   const auto& text = selected.text;
@@ -593,7 +810,7 @@ void observe_microphone(const std::string& source, int seconds, const std::strin
       // 첫 버퍼의 시작 표시는 유실이 아니다. 이후 유실된 구간만 무음까지 버린다.
       if (capture_started) {
         vad.discard_until_silence();
-        whisper_vad_reset_state(vad_ctx);
+        reset_vad(vad_ctx);
       }
     }
     capture_started = true;
@@ -617,6 +834,10 @@ void observe_microphone(const std::string& source, int seconds, const std::strin
     }
     pending.erase(pending.begin(), pending.begin() + consumed);
   }
+#ifdef HOOD_SEEK_WITH_SENSEVOICE
+  // 정해진 시간이 끝나면 남은 전사를 마친다. 종료 신호면 기다리기만 하고 결과는 버린다.
+  if (async_asr.enabled) poll_async(stats, sensevoice, link, quality, vad.split_long(), true);
+#endif
   if (origin.source_changed.load())
     throw std::runtime_error("capture source changed; processing and publication stopped");
 }
@@ -637,6 +858,8 @@ int main(int argc, char** argv) {
     std::vector<std::string> wavs;
     int seconds = 0;
     Quality quality;
+    bool split_long = false;
+    bool max_age_given = false;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (arg == "--help") {
@@ -645,10 +868,25 @@ int main(int argc, char** argv) {
                      "[--core-host IPV4 --core-port PORT] (default: observation only)\n"
                      "[--min-score N --min-score-raise N] [--publish] [--capture-raw NEW_PATH]\n"
                      "Publication requires a receiver. Whisper also requires explicit quality thresholds.\n"
-                     "SenseVoice uses HiLg parsing and wire conf=0 (ASR score unavailable); score/fallback options are rejected.\n";
+                     "SenseVoice uses HiLg parsing and wire conf=0 (ASR score unavailable); score/fallback options are rejected.\n"
+                     "Silero lock workaround (default off):\n"
+                     "[--vad-keep-state-after-asr] do not reset Silero after ASR\n"
+                     "[--vad-stuck-reset-ms N [--vad-stuck-prob X]] reset Silero after N ms (multiple of 32, <=60000)\n"
+                     "  of idle frames below X (default X 0.1)\n"
+                     "[--vad-prime-after-reset N] feed N zero frames (0..8) to Silero after every reset\n"
+                     "Booth options (SenseVoice only, default off):\n"
+                     "[--vad-split-long] cut and transcribe at the 4 s limit instead of dropping; cut segments never send\n"
+                     "  IND_ON/IND_UP or a command whose last token is within 0.5 s of the cut\n"
+                     "[--asr-async [--asr-max-age-ms N]] transcribe on a worker thread and keep listening (1-slot queue,\n"
+                     "  oldest dropped); drop a command older than N ms after the utterance end (1000..5000, default 3000)\n"
+                     "[--asr-split-overlap-ms N] with --asr-async and --vad-split-long: prepend the last N ms (multiple of 32,\n"
+                     "  <=1984) of a cut segment without an executed command to its continuation\n";
         return 0;
       }
       if (arg == "--publish") { quality.publish = true; continue; }
+      if (arg == "--vad-keep-state-after-asr") { vad_guard.keep_state_after_asr = true; continue; }
+      if (arg == "--vad-split-long") { split_long = true; continue; }
+      if (arg == "--asr-async") { async_asr.enabled = true; continue; }
       if (i + 1 == argc) throw std::invalid_argument("missing option value");
       const std::string value = argv[++i];
       std::size_t used = 0;
@@ -666,6 +904,34 @@ int main(int argc, char** argv) {
           throw std::invalid_argument("quality threshold must be finite and in [0,1]");
         (arg == "--min-score" ? quality.normal : quality.raising) = score;
       }
+      else if (arg == "--vad-stuck-reset-ms") {
+        const int ms = std::stoi(value, &used);
+        if (used != value.size() || ms < 0 || ms > 60000 || ms % 32 != 0)
+          throw std::invalid_argument("VAD stuck reset must be a multiple of 32 ms in [0,60000]");
+        vad_guard.stuck_frames = ms / 32;
+      }
+      else if (arg == "--vad-stuck-prob") {
+        vad_guard.stuck_prob = std::stof(value, &used);
+        if (used != value.size() || !(vad_guard.stuck_prob > 0 && vad_guard.stuck_prob < 1))
+          throw std::invalid_argument("VAD stuck probability must be in (0,1)");
+      }
+      else if (arg == "--asr-split-overlap-ms") {
+        const int ms = std::stoi(value, &used);
+        if (used != value.size() || ms < 0 || ms > 1984 || ms % 32 != 0)
+          throw std::invalid_argument("asr split overlap must be a multiple of 32 ms in [0,1984]");
+        async_asr.overlap_samples = ms * kSampleRate / 1000;
+      }
+      else if (arg == "--asr-max-age-ms") {
+        async_asr.max_age_ms = std::stoi(value, &used);
+        if (used != value.size() || async_asr.max_age_ms < 1000 || async_asr.max_age_ms > 5000)
+          throw std::invalid_argument("asr max age must be an integer in [1000,5000] ms");
+        max_age_given = true;
+      }
+      else if (arg == "--vad-prime-after-reset") {
+        vad_guard.prime_frames = std::stoi(value, &used);
+        if (used != value.size() || vad_guard.prime_frames < 0 || vad_guard.prime_frames > 8)
+          throw std::invalid_argument("VAD prime-after-reset must be an integer in [0,8]");
+      }
       else if (arg == "--core-port") {
         core_port = std::stoi(value, &used);
         if (used != value.size() || core_port <= 0 || core_port > 65535)
@@ -677,7 +943,7 @@ int main(int argc, char** argv) {
           throw std::invalid_argument("seconds must be in [0,600]");
       } else throw std::invalid_argument("unknown option: " + arg);
     }
-    SpeechVad vad;
+    SpeechVad vad(split_long);
     if (model.empty() == sensevoice_dir.empty() || vad_model.empty() || (wavs.empty() == source.empty()))
       throw std::invalid_argument("exactly one ASR model, VAD model and exactly one input mode are required");
     if (!capture_raw.empty() && source.empty())
@@ -687,6 +953,15 @@ int main(int argc, char** argv) {
     const bool any_quality = std::isfinite(quality.normal) || std::isfinite(quality.raising);
     if (!sensevoice_dir.empty() && (any_quality || !fallback_model.empty()))
       throw std::invalid_argument("SenseVoice does not provide Whisper quality scores or fallback");
+    // 잘린 끝을 확인할 토큰 시각은 SenseVoice 결과에만 있다. 부스 옵션은 모두 SenseVoice 전용이다.
+    if (split_long && sensevoice_dir.empty())
+      throw std::invalid_argument("vad-split-long requires SenseVoice token times");
+    if (async_asr.enabled && sensevoice_dir.empty())
+      throw std::invalid_argument("asr-async requires SenseVoice");
+    if (max_age_given && !async_asr.enabled)
+      throw std::invalid_argument("asr-max-age-ms requires asr-async");
+    if (async_asr.overlap_samples && !(async_asr.enabled && split_long))
+      throw std::invalid_argument("asr-split-overlap requires asr-async and vad-split-long");
 #ifndef HOOD_SEEK_WITH_SENSEVOICE
     if (!sensevoice_dir.empty())
       throw std::invalid_argument("SenseVoice support was not enabled at build time");
@@ -717,11 +992,18 @@ int main(int argc, char** argv) {
     std::unique_ptr<whisper_vad_context, decltype(&whisper_vad_free)> vad_ctx(
         whisper_vad_init_from_file_with_params(vad_model.c_str(), vad_params), whisper_vad_free);
     if (!vad_ctx) throw std::runtime_error("Silero VAD model loading failed");
+    // 시작 상태도 다른 초기화와 같게 데운다. 꺼져 있으면 기존처럼 호출하지 않는다.
+    if (vad_guard.prime_frames) reset_vad(vad_ctx.get());
     std::cout << "event=vad_model_loaded count=1 load_ms="
               << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - vad_load_started).count()
               << " vad_threads=" << vad_params.n_threads << " frame_samples=" << kFrameSamples << " start_ms="
               << kStartVoiceFrames * kFrameSamples * 1000 / kSampleRate
-              << " end_ms=" << kEndSilenceFrames * kFrameSamples * 1000 / kSampleRate << '\n';
+              << " end_ms=" << kEndSilenceFrames * kFrameSamples * 1000 / kSampleRate;
+    if (vad_guard.stuck_frames)
+      std::cout << " stuck_reset_ms=" << vad_guard.stuck_frames * 32 << " stuck_prob=" << vad_guard.stuck_prob;
+    if (vad_guard.keep_state_after_asr) std::cout << " keep_state_after_asr=1";
+    if (vad_guard.prime_frames) std::cout << " prime_after_reset=" << vad_guard.prime_frames;
+    std::cout << '\n';
     const auto load_started = Clock::now();
     auto context_params = whisper_context_default_params();
     context_params.use_gpu = false;
@@ -730,6 +1012,12 @@ int main(int argc, char** argv) {
 #ifdef HOOD_SEEK_WITH_SENSEVOICE
     std::unique_ptr<const SherpaOnnxOfflineRecognizer, decltype(&SherpaOnnxDestroyOfflineRecognizer)> sensevoice_owner(
         nullptr, SherpaOnnxDestroyOfflineRecognizer);
+    // E1 작업 스레드가 인식기를 쓰는 중에 예외로 빠져나가도 인식기보다 먼저 스레드를 기다린다.
+    struct AsyncJoin {
+      ~AsyncJoin() {
+        if (async_asr.result.valid()) async_asr.result.wait();
+      }
+    } async_join;
     if (!sensevoice_dir.empty()) {
       const auto tokens = sensevoice_dir + "/tokens.txt";
       const auto weights = sensevoice_dir + "/model.int8.onnx";
@@ -739,7 +1027,8 @@ int main(int argc, char** argv) {
       config.decoding_method = "greedy_search";
       config.feat_config.sample_rate = kSampleRate;
       config.feat_config.feature_dim = 80;
-      config.model_config.num_threads = 4;
+      // E1에서는 캡처·VAD를 도는 메인 스레드에 코어 하나를 남긴다(Pi 5 4코어).
+      config.model_config.num_threads = async_asr.enabled ? 3 : 4;
       config.model_config.provider = "cpu";
       config.model_config.tokens = tokens.c_str();
       config.model_config.sense_voice.model = weights.c_str();
@@ -768,7 +1057,12 @@ int main(int argc, char** argv) {
     }
     std::cout << "event=recognition_config model=" << (sensevoice ? "sensevoice" : "whisper");
     if (sensevoice) {
-      std::cout << " decoder=greedy language=ko use_itn=1 retry_limit=0 conf_kind=unavailable wire_conf=0 parser=hi_lg_jamo terminal_question=command_punctuation fan_on_publish=level1 bare_action=none activation_min=0.60 target_min=0.60 action_min=0.70 margin=0.10\n";
+      std::cout << " decoder=greedy language=ko use_itn=1 retry_limit=0 conf_kind=unavailable wire_conf=0 parser=hi_lg_jamo terminal_question=command_punctuation fan_on_publish=level1 bare_action=none activation_min=0.60 target_min=0.60 action_min=0.70 margin=0.10";
+      if (split_long) std::cout << " split_long=1";
+      if (async_asr.enabled)
+        std::cout << " asr_async=1 asr_threads=3 asr_max_age_ms=" << async_asr.max_age_ms
+                  << " split_overlap_ms=" << async_asr.overlap_samples * 1000 / kSampleRate;
+      std::cout << '\n';
     } else {
       std::cout << " normal_threshold=" << quality.normal << " raising_threshold=" << quality.raising
                 << " fallback_enabled=" << bool(fallback_ctx) << " retry_limit=1 repeat_beam=3 other_beam=5\n";
@@ -782,8 +1076,8 @@ int main(int argc, char** argv) {
       std::vector<std::vector<float>> stereo;
       if (!read_audio_data(wav, pcm, stereo, false) || pcm.empty() || pcm.size() > 600 * kSampleRate)
         throw std::runtime_error("invalid audio or duration exceeds 600 seconds");
-      vad = SpeechVad{};
-      whisper_vad_reset_state(vad_ctx.get());
+      vad = SpeechVad(split_long);
+      reset_vad(vad_ctx.get());
       std::cout << "event=input path=" << std::quoted(wav) << " samples=" << pcm.size() << '\n';
       for (std::size_t offset = 0; !stopping && offset < pcm.size(); offset += kFrameSamples) {
         AudioFrame frame{};

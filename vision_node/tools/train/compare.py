@@ -75,7 +75,7 @@ if __name__ == "__main__":
         rec = {}
         jl = d.parent.parent / f"{d.name}.jsonl"
         if jl.exists():
-            rec = {r["seq"]: r for r in map(json.loads, open(jl)) if "seq" in r}
+            rec = {r["seq"]: r for r in map(json.loads, open(jl)) if "best" in r}
         for f in sorted(d.glob("*.ppm")):
             seq = int(f.stem.split("_")[1])
             pi = rec.get(seq, {}).get("best", {})

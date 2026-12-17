@@ -10,7 +10,7 @@ work = Path(tempfile.mkdtemp())
 roi = work / "roi.json"
 roi.write_text(json.dumps({"frame_w": 640, "frame_h": 480, "rotate": 0, "points": [[0, 240], [640, 240], [640, 480], [0, 480]]}))
 profile = work / "profile.json"
-profile.write_text(json.dumps({"P_person_score": 0.5, "P_cat_score": 0.35, "P_cat_overlap": 0.25, "P_cat_hits": 5, "P_cat_absent_s": 5.0}))
+profile.write_text(json.dumps({"P_person_score": 0.5, "P_cat_score": 0.35, "P_cat_overlap": 0.25, "P_cat_hits": 5, "P_cat_absent_s": 5.0, "P_vision_fresh_s": 2}))
 
 inside, outside = [100, 300, 200, 400], [100, 10, 200, 100]   # cat box in / out of the lower-half ROI
 
@@ -40,6 +40,10 @@ out = run([frame(i, person=0.30) for i in range(10)], "--expect", "empty")
 assert "통과" in out and "여유 0.20" in out, out
 out = run([frame(0, person=0.62)] + [frame(i) for i in range(1, 10)], "--expect", "empty")
 assert "사람 ≥ 0.5: 1장" in out and "실패" in out, out
+# --exposure-steps adds event lines that carry seq but are not frames; they must not be counted or crash the tool.
+move = {"event": "exposure", "seq": 6, "from": 0, "to": 1, "time": 156, "clipped": 0.98, "mean": 252.5, "refused": None}
+out = run([frame(i, person=0.30) for i in range(6)] + [move] + [frame(i, person=0.30) for i in range(6, 10)], "--expect", "empty")
+assert ": 10장" in out and "통과" in out, out
 
 # Person gaps are between neighbouring detections only (no lead-in or tail).
 out = run([frame(0, person=.9), frame(1, person=.9), frame(5, person=.9), frame(6, person=.4)])
@@ -53,5 +57,18 @@ assert f"처음 5연속 {(9 * 300) / 1000:.1f} s" in out, "first run of 5 ends a
 assert "통과" in out, out
 out = run([frame(i, cat=.8 if i % 2 else .2) for i in range(12)], "--expect", "cat")
 assert "5연속 없음" in out and "실패" in out, out
+
+# Person scene: gaps include the lead-in and the tail, because the person should be there the whole recording.
+# Frames are 0.3 s apart (t = 0.0 … 2.7 s for 10 frames).
+out = run([frame(i, person=.8) for i in range(10)], "--expect", "person")
+assert "사람 통과" in out and "가장 긴 끊김 0.30 s" in out and "감지 100.0 %" in out, out
+out = run([frame(i, person=.8 if i not in (3, 4, 5, 6, 7, 8, 9, 10) else .3) for i in range(14)], "--expect", "person")
+assert "사람 주의" in out and "2.70 s" in out, "frames 3..10 missed: gap 0.6 → 3.3 s = 2.7 s ≥ P_vision_fresh_s"
+out = run([frame(i, person=.8 if i >= 18 else .2) for i in range(20)], "--expect", "person")
+assert "사람 실패" in out and "5.40 s" in out and "처음·끝 포함" in out, "lead-in 0 → 5.4 s counts as a gap"
+out = run([frame(i, person=.8 if i <= 2 else None) for i in range(20)], "--expect", "person")
+assert "사람 실패" in out and "5.10 s" in out, "tail 0.6 → 5.7 s counts as a gap"
+out = run([frame(i, person=.45) for i in range(10)], "--expect", "person")
+assert "사람 판정 0장" in out and "최고 0.4500" in out, out
 
 print("scene_stats ok")

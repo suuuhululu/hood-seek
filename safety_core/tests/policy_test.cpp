@@ -736,6 +736,64 @@ void cat_watch_d060() {
   }
 }
 
+// vision 간격(≈0.55 s, --top-rows #251)이 tick(0.5 s)보다 길어 메시지가 없는 tick이 생긴다.
+// 표시(state.vision.cat, CAT_NEAR)는 최근 P_vision_fresh_s 안의 hit로 유지하고, 잠금·해제 판정은 그대로다.
+void cat_display_hold() {
+  const auto locked_by_cat = [](Sim& s) {
+    s.warm_up();
+    s.leave();
+    s.cat(true);
+    for (int i = 0; i < s.p.P_cat_hits; ++i) s.step();
+    CHECK(s.out.lock == Lock::kLockedCat);
+  };
+  {
+    Sim s;  // 고양이가 계속 있는데 메시지 없는 tick이 끼어도 표시가 꺼지지 않는다
+    locked_by_cat(s);
+    for (int i = 0; i < 40; ++i) {
+      s.vision_per_tick = i % 4 == 3 ? 0 : 1;
+      s.step();
+      CHECK(s.out.cat_hit && has(s.out.reasons, Reason::kCatNear));
+      CHECK(s.out.lock == Lock::kLockedCat);
+    }
+  }
+  {
+    Sim s;  // 고양이가 떠나면 P_vision_fresh_s 안에 표시가 꺼진다
+    locked_by_cat(s);
+    s.cat(false);
+    s.step();
+    CHECK(s.out.cat_hit);
+    s.run(s.p.P_vision_fresh_s);
+    CHECK(!s.out.cat_hit && !has(s.out.reasons, Reason::kCatNear));
+  }
+  {
+    Sim s;  // 메시지 없는 tick이 「고양이 없음」으로 세어져 잠금이 풀리지 않는다
+    locked_by_cat(s);
+    s.person(true);
+    for (int i = 0; i < ticks(s.p.P_cat_cooldown_s) * 4; ++i) {
+      s.vision_per_tick = i % 2;
+      s.step();
+      CHECK(s.out.lock == Lock::kLockedCat);
+    }
+  }
+  {
+    Sim s;  // 표시가 남아 있는 동안에도 해제 시계는 지금과 같다: 고양이가 사라진 tick부터 P_cat_cooldown_s
+    locked_by_cat(s);
+    s.cat(false);
+    s.person(true);
+    s.run(s.p.P_cat_cooldown_s - 0.5);
+    CHECK(s.out.lock == Lock::kLockedCat);
+    s.run(1.0);
+    CHECK(s.out.lock == Lock::kUnlocked && !s.out.cat_hit);
+  }
+  {
+    Sim s;  // vision이 만료되면 유지하지 않는다 (불변식 ③)
+    locked_by_cat(s);
+    s.vision_on = false;
+    s.run(s.p.P_vision_fresh_s + 0.5);
+    CHECK(!s.out.vision_fresh && !s.out.cat_hit && !has(s.out.reasons, Reason::kCatNear));
+  }
+}
+
 // ───────────────────────── 불변식 ⑥ 어떤 단일 고장에서도 팬은 올라가고 인덕션은 내려간다 ─────────────────────────
 void inv6_single_fault() {
   for (int which = 0; which < 2; ++which) {
@@ -1204,6 +1262,32 @@ void m4_voice_fan() {
   CHECK(s.out.fan_requested == 0 && s.out.fan_level == s.p.P_fan_min_mid);  // 하한에 눌림 (requested ≠ level)
 }
 
+// state v5 voice.count (D-072): 같은 명령을 두 번 말해도 결과를 건별로 구분한다.
+// voice 명령마다(수락·거부 모두) +1, ui_cmd와 명령 없는 tick은 그대로. 판정 결과는 count와 무관하다.
+void voice_count_per_command() {
+  Sim s;
+  s.warm_up();
+  CHECK(!s.out.voice);  // 부팅 후 음성 명령 없음 → null
+  s.voice(CommandKind::kFanSet, 1);
+  s.step();
+  CHECK(s.out.voice && s.out.voice->count == 1);
+  const VoiceResult first = *s.out.voice;
+  s.run(2.0);
+  CHECK(s.out.voice->count == 1);  // 명령 없는 tick은 그대로
+  s.voice(CommandKind::kFanSet, 1);
+  s.step();
+  const VoiceResult second = *s.out.voice;
+  CHECK(second.last_intent == first.last_intent && second.value == first.value && second.accepted == first.accepted);
+  CHECK(second.count == 2);  // 내용이 같아도 번호는 다르다
+  s.ui(CommandKind::kFanSet, 2);
+  s.step();
+  CHECK(s.out.voice->count == 2);  // ui_cmd는 voice 결과를 바꾸지 않는다
+  s.voice(CommandKind::kNone);
+  s.voice(CommandKind::kFanOff);  // 한 tick에 둘이면 둘 다 센다, 마지막 결과가 남는다
+  s.step();
+  CHECK(s.out.voice->count == 4 && s.out.voice->last_intent == CommandKind::kFanOff);
+}
+
 void voice_absolute_induction() {
   Sim s;
   s.warm_up();
@@ -1554,6 +1638,7 @@ int main() {
       {"inv4_core_counts_vision_messages", inv4_core_counts_vision_messages},
       {"inv5_cat_needs_absence_m9", inv5_cat_needs_absence_m9},
       {"cat_watch_d060", cat_watch_d060},
+      {"cat_display_hold", cat_display_hold},
       {"inv6_single_fault", inv6_single_fault},
       {"inv6_fault_exit_resumes_pre_fault_hazard", inv6_fault_exit_resumes_pre_fault_hazard},
       {"inv7_out_of_scope_commands", inv7_out_of_scope_commands},
@@ -1568,6 +1653,7 @@ int main() {
       {"heat_tiers_d059", heat_tiers_d059},
       {"fixed_reference_ref_c", fixed_reference_ref_c},
       {"m4_voice_fan", m4_voice_fan},
+      {"voice_count_per_command", voice_count_per_command},
       {"m5_voice_induction", m5_voice_induction},
       {"voice_absolute_induction", voice_absolute_induction},
       {"warning_raise_d061", warning_raise_d061},

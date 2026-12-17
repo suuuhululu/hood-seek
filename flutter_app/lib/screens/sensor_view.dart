@@ -6,8 +6,8 @@ import '../data/core_state.dart';
 import '../widgets/hs.dart';
 import 'labels.dart';
 
-/// 기록 탭 타임라인 필터(UI 설계 v1 §3.3): 안전·잠금 / 음성 / 그 밖(재실·단수).
-enum EventKind { safety, voice, other }
+/// 기록 탭 타임라인 필터(UI 설계 v1 §3.3): 안전·잠금 / 음성 / 후드 케어(#264) / 그 밖(재실·단수).
+enum EventKind { safety, voice, care, other }
 
 /// 화면이 state 변화를 보고 남기는 한 줄 기록. SafetyCore 로그가 아니라 앱이 받은
 /// state의 변화(단계·잠금·재실·음성·연결)를 받은 시각과 함께 적은 것이다.
@@ -196,12 +196,21 @@ class EventList extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 18),
-          Container(
-            width: 10,
-            height: 10,
-            decoration:
-                BoxDecoration(color: e.tone.main, shape: BoxShape.circle),
-          ),
+          if (e.kind == EventKind.care)
+            // 후드 케어 줄은 점 자리(폭 10)에 작은 후드 그림을 둔다. 색 강조는 하지 않는다 (#264 D).
+            const SizedBox(
+              width: 10,
+              height: 18,
+              child: OverflowBox(
+                  maxWidth: 18, maxHeight: 18, child: HoodIcon(size: 18)),
+            )
+          else
+            Container(
+              width: 10,
+              height: 10,
+              decoration:
+                  BoxDecoration(color: e.tone.main, shape: BoxShape.circle),
+            ),
           const SizedBox(width: 18),
           Expanded(
             child: Text(e.text,

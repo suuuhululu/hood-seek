@@ -39,7 +39,7 @@ int number(const std::string& s, int low, int high) {
   return n;
 }
 Json fault(const std::string& reason) { return {{"event", "fault"}, {"reason", reason}}; }
-const char* usage = "hoodseek_vision --camera /dev/video0 --model yolox.tflite [--backend cpu|gpu] [--threads 2] [--rotate 0|180] [--config config.json] [--output observations.jsonl] [--dump-dir DIR --dump-every N] [--max-frames N] [--stall-ms 10000] [--core IPv4:7420 --roi config/roi.json] [--preview-port 7431]\n"
+const char* usage = "hoodseek_vision --camera /dev/video0 --model yolox.tflite [--backend cpu|gpu] [--threads 2] [--rotate 0|180] [--config config.json] [--output observations.jsonl] [--dump-dir DIR --dump-every N] [--max-frames N] [--stall-ms 10000] [--core IPv4:7420 --roi config/roi.json] [--preview-port 7431] [--camera-set key=int[,key=int]] [--exposure-steps 156,78] [--top-rows N]\n"
                     "hoodseek_vision --replay proposals.jsonl|- [--config config.json] [--output observations.jsonl] [--max-frames N] [--core IPv4:7420 --roi roi.json]   (PC test path)\n"
                     "hoodseek_vision --export-input photo.jpg --input-width 640 --input-height 640 --tensor-output rgb.f32 [--layout nhwc|nchw] [--resize-mode stretch|letterbox]   (PC only)\n";
 }
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
   auto finish_watchdog = [&] { finished = true; if (watchdog.joinable()) watchdog.join(); };
   try {
     const std::set<std::string> allowed{"--replay", "--camera", "--model", "--backend", "--threads", "--config", "--output", "--stall-ms", "--export-input",
-                                        "--input-width", "--input-height", "--tensor-output", "--layout", "--resize-mode", "--rotate", "--dump-dir", "--dump-every", "--max-frames", "--core", "--roi", "--preview-port"};
+                                        "--input-width", "--input-height", "--tensor-output", "--layout", "--resize-mode", "--rotate", "--dump-dir", "--dump-every", "--max-frames", "--core", "--roi", "--preview-port", "--camera-set", "--exposure-steps", "--top-rows"};
     for (int i = 1; i < argc; ++i) {
       std::string key = argv[i];
       if (key == "--help") { std::cout << usage; return 0; }
@@ -82,8 +82,14 @@ int main(int argc, char** argv) {
     if (options.count("--resize-mode") && kind != "export-input") throw std::runtime_error("--resize-mode is for tensor export; set resize_mode in the runtime config");
     if (options.count("--backend") && options.at("--backend") != "cpu" && options.at("--backend") != "gpu") throw std::runtime_error("backend must be cpu or gpu");
     if (options.count("--rotate") && options.at("--rotate") != "0" && options.at("--rotate") != "180") throw std::runtime_error("rotate must be 0 or 180");
-    for (const auto* key : {"--rotate", "--dump-dir", "--dump-every", "--model", "--preview-port"})
+    for (const auto* key : {"--rotate", "--dump-dir", "--dump-every", "--model", "--preview-port", "--camera-set", "--exposure-steps", "--top-rows"})
       if (options.count(key) && kind != "camera") throw std::runtime_error(std::string(key) + " applies to --camera only");
+    // Observation settings, off unless given: without them the camera and the frames are what the 11/6 build inferred on.
+    const auto camera_set = options.count("--camera-set") ? parse_controls(options.at("--camera-set")) : std::vector<std::pair<std::string, int>>{};
+    auto exposure_steps = options.count("--exposure-steps") ? parse_exposure_steps(options.at("--exposure-steps")) : std::vector<int>{};
+    // The floor strip the exposure follows is the part of the frame above the induction ROI.
+    if (!exposure_steps.empty() && !options.count("--roi")) throw std::runtime_error("--exposure-steps requires --roi (the floor strip is the rows above the ROI)");
+    [[maybe_unused]] const int top_rows = options.count("--top-rows") ? number(options.at("--top-rows"), 64, 4096) : 0;
     if (options.count("--dump-dir") != options.count("--dump-every")) throw std::runtime_error("--dump-dir and --dump-every go together");
     // roi_overlap is part of every vision message, so publishing without a calibrated ROI is refused.
     if (options.count("--core") && !options.count("--roi")) throw std::runtime_error("--core requires --roi (config/roi.json from tools/roi_click.py)");
@@ -181,6 +187,35 @@ int main(int argc, char** argv) {
       if (roi && (capture.width() != roi->frame_w || capture.height() != roi->frame_h))
         throw std::runtime_error("camera size " + std::to_string(capture.width()) + "x" + std::to_string(capture.height()) +
                                  " differs from the ROI calibration; recalibrate config/roi.json");
+      // A control the camera refuses is recorded and skipped, never fatal: a wrong value must not take the observer down.
+      Json refused = Json::array(), camera_controls = Json::object();
+      for (const auto& [key, value] : camera_set) {
+        const auto why = capture.set_control(key, value);
+        if (!why.empty()) { refused.push_back(why); std::cerr << "hoodseek_vision: camera control skipped: " << why << '\n'; }
+      }
+      if (top_rows >= capture.height()) throw std::runtime_error("--top-rows must be less than the frame height");
+      // Exposure ladder (--exposure-steps): position 0 is the camera's own auto exposure, 1.. the manual times given.
+      // The camera keeps its last setting across processes, so the ladder starts by putting it back to auto.
+      const int strip_rows = exposure_steps.empty() ? 0 : floor_rows(*roi);
+      if (!exposure_steps.empty() && strip_rows < 8) throw std::runtime_error("--exposure-steps needs at least 8 frame rows above the ROI");
+      auto set_exposure = [&](int position) {
+        std::string auto_key, time_key;
+        for (const auto& control : capture.controls()) {
+          if (control.key == "auto_exposure" || control.key == "exposure_auto") auto_key = control.key;
+          if (control.key == "exposure_time_absolute" || control.key == "exposure_absolute") time_key = control.key;
+        }
+        if (auto_key.empty() || time_key.empty()) return std::string("camera has no exposure controls");
+        // UVC menu: 1 = manual, 3 = aperture priority (the auto mode this camera class offers).
+        if (position == 0) return capture.set_control(auto_key, 3);
+        const auto why = capture.set_control(auto_key, 1);
+        return why.empty() ? capture.set_control(time_key, exposure_steps[static_cast<size_t>(position - 1)]) : why;
+      };
+      if (!exposure_steps.empty()) {
+        const auto why = set_exposure(0);
+        // A camera that cannot do this keeps running as it is; the ladder is simply off.
+        if (!why.empty()) { refused.push_back(why); std::cerr << "hoodseek_vision: exposure steps off: " << why << '\n'; exposure_steps.clear(); }
+      }
+      for (const auto& control : capture.controls()) camera_controls[control.key] = {control.value, control.minimum, control.maximum};
       EcoDetector detector(model_path, backend, threads, configuration);
       std::unique_ptr<PreviewServer> preview;
       // Display only (UI design v1 §3.2): a bad port value, a missing JPEG codec or a taken port turns the video off,
@@ -193,7 +228,9 @@ int main(int argc, char** argv) {
       start_watchdog();  // after model/camera setup, before the first write
       emit({{"event", "start"}, {"input", "camera"}, {"device", options.at("--camera")}, {"model", model_path}, {"backend", backend},
             {"threads", threads}, {"rotate", rotate180 ? 180 : 0}, {"detection_floor", configuration.detection_floor},
-            {"core", options.count("--core") ? Json(options.at("--core")) : Json(nullptr)}, {"preview_port", preview ? Json(preview->port()) : Json(nullptr)}});
+            {"core", options.count("--core") ? Json(options.at("--core")) : Json(nullptr)}, {"preview_port", preview ? Json(preview->port()) : Json(nullptr)},
+            {"camera_controls", camera_controls}, {"camera_set_refused", refused}, {"exposure_steps", exposure_steps},
+            {"floor_rows", strip_rows}, {"top_rows", top_rows}});
       // The camera is read at its own rate on a second thread so the card is not limited to one frame per inference
       // (~3 Hz); inference takes only the newest frame. A failed read still ends the process through the loop below.
       LatestFrame newest;
@@ -220,6 +257,7 @@ int main(int argc, char** argv) {
         ~JoinReader() { reading = false; thread.join(); }
       } join_reader{reading, reader};
       int64_t sequence = 0;
+      int exposure_position = 0, exposure_want = 0, exposure_held = 0;
       cv::Mat image;
       while (!stopping) {
         if (!newest.take(image, 100)) continue;  // no new frame yet; the stall watchdog covers a camera that stops
@@ -227,12 +265,43 @@ int main(int argc, char** argv) {
         Frame frame = detector.infer(image);
         frame.sequence = ++sequence; frame.timestamp_ms = begin;
         auto found = postprocess(frame, configuration);
+        if (top_rows) {
+          // Second look at the top rows alone, where a person standing close shows only as legs at the frame edge.
+          // The crop starts at (0, 0), so its boxes are already frame pixels. Person candidates only: the pet slot
+          // keeps coming from the whole frame. Still one frame, no memory of earlier ones.
+          Frame top = detector.infer(image.rowRange(0, top_rows));
+          for (const auto& proposal : postprocess(top, configuration)) if (proposal.class_id == 0) found.push_back(proposal);
+        }
         const auto infer_ms = now_ms() - begin;
-        emit(record(frame, found, infer_ms));
+        Json line = record(frame, found, infer_ms);
+        // The local record also keeps what the exposure ladder saw, so a measurement shows why it moved or stayed.
+        StripLight light;
+        if (!exposure_steps.empty()) {
+          light = strip_light(image, strip_rows);
+          line["strip"] = {{"clipped", light.clipped}, {"mean", light.mean}, {"position", exposure_position}};
+        }
+        emit(line);
         if (link) link->publish(vision_payload(frame, found, infer_ms, configuration.cat_classes, *roi), now_ms());
         if (dump_every && sequence % dump_every == 0) {
           char name[32]; std::snprintf(name, sizeof name, "frame_%06lld.ppm", static_cast<long long>(sequence));
           write_ppm((std::filesystem::path(options.at("--dump-dir")) / name).string(), image);
+        }
+        if (!exposure_steps.empty()) {
+          // Camera setting only, like the camera's own auto exposure: it follows how the floor strip is lit and
+          // never looks at a detection. A change needs exposure_hold_frames frames in a row asking for it.
+          const int want = exposure_step(exposure_position, static_cast<int>(exposure_steps.size()), light, configuration);
+          exposure_held = exposure_hold(exposure_held, exposure_want, want, exposure_position);
+          exposure_want = want;
+          if (exposure_held >= configuration.exposure_hold_frames) {
+            exposure_held = 0;
+            const auto why = set_exposure(want);
+            Json change = {{"event", "exposure"}, {"seq", sequence}, {"from", exposure_position}, {"to", want},
+                           {"time", want ? Json(exposure_steps[static_cast<size_t>(want - 1)]) : Json("auto")},
+                           {"clipped", light.clipped}, {"mean", light.mean}, {"refused", why.empty() ? Json(nullptr) : Json(why)}};
+            emit(change);
+            std::cerr << "hoodseek_vision: exposure " << change.dump() << '\n';
+            if (why.empty()) exposure_position = want; else exposure_steps.clear();
+          }
         }
         progress = now_ms();
         if (max_frames && sequence >= max_frames) { reached_max = true; break; }

@@ -31,7 +31,7 @@
 
 공통 envelope: `{"v":<버전>,"type":"<type>","src":"<src>","seq":<0..4294967295>,"t_ms":<0 이상>,"p":{...}}` — 6개 필드 모두 필수, 그 밖의 필드는 금지(`additionalProperties: false`). 예제는 [examples/](examples/).
 
-`v`는 메시지 종류마다 따로 정합니다: **`state` 4(#182), `ui_cmd` 2(`USER_LOCK`만), `voice` 1·2(`IND_SET`은 2, 지금 voice-node는 `v` 1만 보냄 — D-067), `hello`·`vision` 1** (#116 2026-10-24, D-058 2026-10-26). Core는 `ui_cmd`를 `v` 1·2로 받고(USER_LOCK은 `v` 2에서만) `voice`는 `v` 1·2로 받되 새 `IND_SET`은 `v` 2에서만 받고, `hello`·`vision`은 `v` 1로만 받습니다. Flutter는 옛 세 명령을 `v` 1로, USER_LOCK만 `v` 2로 보내고, state `v` 1·2·3·4를 모두 받습니다(`v` 1이면 남은 초 없음).
+`v`는 메시지 종류마다 따로 정합니다: **`state` 5(`voice.count`, PM 조건부 승인 2026-12-01, D-072 — 아래 「state v 5」), `ui_cmd` 2(`USER_LOCK`만), `voice` 1·2(`IND_SET`은 2, 지금 voice-node는 `v` 1만 보냄 — D-067), `hello`·`vision` 1** (#116 2026-10-24, D-058 2026-10-26). Core는 `ui_cmd`를 `v` 1·2로 받고(USER_LOCK은 `v` 2에서만) `voice`는 `v` 1·2로 받되 새 `IND_SET`은 `v` 2에서만 받고, `hello`·`vision`은 `v` 1로만 받습니다. Flutter는 옛 세 명령을 `v` 1로, USER_LOCK만 `v` 2로 보내고, state `v` 1·2·3·4·5를 모두 받습니다(`v` 1이면 남은 초 없음, `v` 4 이하면 `voice.count` 없음).
 
 ## allowlist
 
@@ -73,7 +73,7 @@ UI 문구는 앱 `reasonLabel`(`flutter_app/lib/screens/labels.dart`)과 같습�
 | `HOLD` | 조건은 내려갔지만 해제 히스테리시스 대기 중 (5 s / danger에서 10 s) | §3.3 해제 | 해제 대기 중 |
 | `ABSENT` | presence=absent (`P_absent_s` 30 s) | §3.4 | 자리 비움 |
 | `VISION_STALE` | vision 2 s 만료 → presence=unknown | §2.4, F3·F7 | 카메라 정보 없음 |
-| `CAT_NEAR` | 이번 tick `cat_hit` (연속 판정 중이거나 `locked_cat`의 원인) | §3.4 | 반려동물 접근 |
+| `CAT_NEAR` | 최근 2 s(`P_vision_fresh_s`) 안 `cat_hit` (연속 판정 중이거나 `locked_cat`의 원인) | §3.4 | 반려동물 접근 |
 | `ACK_WAIT` | `locked_danger`, hazard ≤ mid, `ACK_ALERT` **미수신**. Flutter는 이 코드가 있을 때만 "위험 확인" 버튼을 보임 | §3.4, D-040 ④ | 위험 해소 · 확인 필요 |
 | `UNLOCK_WAIT` | `locked_danger`, `ACK_ALERT` **받음**, 나머지 해제 조건(hazard ≤ mid 10 s 연속·재실) 대기. 재실이 막고 있으면 `ABSENT`·`VISION_STALE`이 함께 나옴 | §3.4, D-040 ④ | 확인됨 · 해제 대기 |
 | `FAN_NOACK` | 팬 ESP32 ACK 2 s 없음 | F5 | 후드 응답 없음 |
@@ -108,11 +108,12 @@ Flutter는 값이 `NONE`이 아닌 다른 값으로 **바뀔 때만** `assets/au
 ## 필드 정의 (스키마 주석 보충)
 
 - `vision.p.person` / `cat`: 클래스별 최고 score 1개. `bbox` = `[x_min, y_min, x_max, y_max]` 픽셀, `seen=true`면 배열·`false`면 `null`. `roi_overlap` = bbox∩ROI 면적 / bbox 면적(§5.2, P-003). **`consecutive_hits` 같은 누적값은 금지** — SafetyCore만 연속 판정합니다.
-- `state.p.vision`: `person` = 최근 2 s 안 `person.seen`, `cat` = 이번 tick `cat_hit`. `fresh=false`면 둘 다 `false`.
+- `state.p.vision`: `person` = 최근 2 s 안 `person.seen`, `cat` = 최근 2 s 안 `cat_hit`(표시용 — 잠금·해제 판정은 vision 메시지 기준 그대로). `fresh=false`면 둘 다 `false`.
 - `state.p.sensors`: `valid=false`면 **그 센서의 값은 전부 `null`** (스키마가 강제, `pm.baseline` 포함). `pm.baseline`은 부팅 후 60 s 동안에도 `null`. MLX 값이 NaN이거나 −40~300 °C 밖이면 Core는 `valid=false`로 보냄.
 - `state.p.thresholds`: `profiles/default.json`의 **표시용 사본**(그래프 임계선). Flutter는 이 값으로 비교·판단하지 않습니다. PM 선은 `baseline + pm_warn` / `baseline + pm_smoke`. 온도 선은 `t_mid`(중불)·`t_high`(강불)·`t_danger`(65 °C급) — v 3에서 `t_caution`·`t_warn`을 바꿈(D-059). `lock_release_s`는 `P_lock_release_s` 사본으로, 아래 남은 초 진행 원의 전체 길이입니다.
 - `state.p.lock_release_left_s` (v 2): 위험 잠금 해제 조건 ①(hazard ≤ mid가 `P_lock_release_s` 동안 이어짐)의 남은 초. `lock=locked_danger` ∧ hazard ≤ mid이면 `max(0, ceil(P_lock_release_s − 경과 s))`, 그 외 `null`(스키마가 강제). `0`이면 ① 충족. Core는 `safe_since_ms_`(`policy.cpp` 7단계)에서만 계산하고, 해제 판정 경로(불변식 ⑨)는 바꾸지 않습니다. Flutter는 숫자를 옮겨 그리기만 하고 시간을 세지 않습니다.
 - `state.p.voice`: 부팅 후 voice 명령이 없었으면 `null`. `value`는 `last_intent=FAN_SET`·`IND_SET`이면 목표 1..3, 그 외 `null` — UI "마지막 음성 명령"에 단수를 보여 주기 위함.
+- `state.p.voice.count` (v 5, PM 조건부 승인 2026-12-01, D-072): Core가 부팅 후 voice 명령을 처리할 때마다(수락·거부 모두) 1씩 올리는 건별 번호, 1..4294967295(끝 다음은 1). `ui_cmd`와 명령 없는 tick에서는 그대로이고, Core가 재시작하면 `voice`가 다시 `null`이 된 뒤 1부터 셉니다. Flutter는 크기를 비교하지 않고 앞 state와 **같은지만** 봅니다 — 같으면 같은 결과(안내·기록 한 번), 다르면 내용이 같아도 새 결과입니다. 이름을 `seq`·`id`로 하지 않은 것은 envelope `seq`(연결·tick 순번), voice-node 발화 `id`·Pi 5 로컬 경로의 `id`(설계 v1 §7)와 헷갈리지 않게 하려는 것입니다.
 
 ## 스키마가 검사하는 것과 안 하는 것
 
@@ -140,6 +141,8 @@ python3 -m venv ~/.venvs/hoodseek-contracts                       # 처음 한 �
 - v1 최초 반입(#52)은 스키마·예제만 넣습니다. 파서는 #47(Core), #51·#63(Flutter), #61(vision), #62(voice)에서 구현합니다.
 - state v 2 (#116, PM 결정 2026-10-24): `p.lock_release_left_s`·`p.thresholds.lock_release_s` 추가. state만 올리고 입력 4종은 v 1 그대로 둡니다. state를 읽는 쪽은 Flutter뿐입니다. **배포 순서: Pi 5 Flutter(v 1·v 2 수신) 먼저, 그다음 Pi 4 Core.** 옛 Flutter(v 1만 수신)가 켜진 채 Core를 먼저 올리면 state를 전부 버려 화면이 「연결 끊김」이 됩니다(#119 정인 리뷰). vision-node는 state 줄을 읽고 버리고(`vision_node/src/link.cpp` `drain`), voice-node는 해석하지 않습니다.
 - `thermal.metric` 설명 (P_T_ref_c, 제안 2026-11-02, **합의 필요**): profile에 `P_T_ref_c`가 있으면 Core가 `max(0, max − P_T_ref_c)`를 보냅니다. 타입·범위(`minimum` 0)·필드가 그대로라 `v`는 올리지 않습니다 — 올리면 state v 1–4만 받는 지금 앱이 state를 버립니다. 0 미만은 Core가 0으로 막습니다(`policy_test` `fixed_reference_ref_c` 차가운 빈 장면).
+- **state v 5 (`voice.count`) — `contract-change`, PM 조건부 승인 2026-12-01, D-072.** 같은 음성 명령을 연달아 말하면 `state.p.voice`가 바이트 단위로 같아 앱이 시트·기록·결과 안내음을 건너뛰던 한계(#191, D-062 「알려진 한계」)를 고칩니다. `p.voice`에 `count`만 더하고 나머지 필드·판정은 그대로입니다. Flutter는 v 1~5를 받고, v 4 이하(`count` 없음)면 예전처럼 네 필드 내용으로 같은지 봅니다. **배포 순서: Pi 5 Flutter(v 5 수신) 먼저, 그다음 Pi 4 Core.** 옛 앱(v 4까지만 수신)에 새 Core를 먼저 올리면 state를 전부 버려 「연결 끊김」이 됩니다. **되돌리기 순서는 반대: Pi 4 Core를 먼저 11/6 묶음으로 되돌리고, 그다음 필요하면 Pi 5 앱을 되돌립니다**(새 앱은 v 4도 받으므로 Core만 되돌려도 화면이 유지됩니다). vision-node·voice-node는 state 본문을 해석하지 않아 영향이 없습니다.
+- `vision.cat`·`CAT_NEAR` 설명 (2026-12-07, PM 결정 — 전시 묶음): 「이번 tick `cat_hit`」을 「최근 2 s(`P_vision_fresh_s`) 안 `cat_hit`」로 바꿉니다. vision 간격(중앙 553 ms, `--top-rows` #251)이 tick(500 ms)보다 길어 메시지가 없는 tick마다 화면이 「반려동물 없음」으로 깜빡였습니다 [실측 12/7: Pi 5 기록 136칸 중 빈 칸 18, Pi 4 CSV 1,200 tick 중 `vision_msgs=0` 143개 모두 `cat=0`]. 타입·필드가 그대로라 `v`는 올리지 않습니다(위 `thermal.metric` 설명과 같은 처리 — 올리면 지금 앱이 state를 버립니다). 잠금·해제 판정은 바뀌지 않습니다(`policy_test` `cat_display_hold`). 앱·vision-node·voice-node 파서는 고칠 것이 없고 Pi 4 Core만 다시 올립니다.
 - state v 3 · ui_cmd v 2 (D-058, PM 결정 2026-10-26): 사용자 잠금. `ui_cmd`에 `USER_LOCK`(1·0, `v` 2만), state `lock`에 `locked_user`. 나머지 필드는 그대로. **배포 순서: Pi 5 Flutter(state v 1~3 수신, 옛 명령은 v 1로 송신) 먼저, 그다음 Pi 4 Core.** 새 앱 + 옛 Core 사이에는 터치가 그대로 되고 「인덕션 잠그기」만 Core가 거부(폐기)한다. 옛 앱 + 새 Core면 state v 3을 버려 「연결 끊김」이 되므로 이 순서를 지킨다.
 - state v 3 추가(D-059, PM 결정 2026-10-26, #160과 같은 v 3 — 배포 전 확정): hazard를 `low`·`mid`·`high`(정상 조리)·`warning`·`danger`·`fault`로 나눔, 사유 `TEMP_HIGH`·`TEMP_MID`, 임계 사본 `t_mid`·`t_high`. 프로파일 키도 `P_T_mid`·`P_T_high`·`P_fan_min_mid`·`P_fan_min_high`·`P_ind_max_absent`로 바꿈 — **새 Core를 올리기 전에 Pi 4 `profile.json` 키 이름을 옮겨야 함**(deploy/README 「현장 보정」 0단계). 앱은 v 1·2의 옛 이름을 새 이름으로 읽으므로 앱 먼저 올리는 순서는 그대로.
 

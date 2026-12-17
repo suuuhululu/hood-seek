@@ -1,10 +1,11 @@
-/// SafetyCore → Flutter `state` 메시지 (TCP 계약 state v4, `contracts/state.schema.json`).
+/// SafetyCore → Flutter `state` 메시지 (TCP 계약 state v5, `contracts/state.schema.json`).
 ///
 /// state `v` 1도 받는다(#116). Pi 4 Core와 Pi 5 앱을 어느 쪽부터 올려도 화면이 끊기지 않게
 /// 하려는 것이고, `v` 1이면 v2에서 더한 값(잠금 해제 남은 초)은 null이다. v3(D-058·D-059)은
 /// `lock`에 `locked_user`(사용자 잠금)를 더하고, hazard를 정상 조리 low·mid·high와
 /// warning·danger·fault로 나눴다. v1·v2(옛 Core)의 normal·caution·TEMP_WARN 등 옛 이름은
 /// 읽을 때 새 이름으로 바꾼다 — 새 앱을 먼저 올리거나 Core를 되돌려도 화면이 끊기지 않게.
+/// v5(PM 조건부 승인 2026-12-01, D-072)는 `voice.count`(건별 번호)를 더했다. v4 이하면 [VoiceResult.count]는 null.
 ///
 /// 형식(필수 필드·타입·enum·범위)이 틀리면 [FormatException]을 던지고, 받는 쪽은
 /// 그 메시지를 버린다(상태를 바꾸지 않음). 필드 사이의 의미 검사(`fresh=false`인데
@@ -91,7 +92,7 @@ class CoreState {
 
   factory CoreState.fromJson(Object? json) {
     final env = _Reader.root(json);
-    final version = env.oneOf('v', const [1, 2, 3, 4]) as int;
+    final version = env.oneOf('v', const [1, 2, 3, 4, 5]) as int;
     final v2 = version != 1;
     final legacy = version < 3;
     env.constant('type', 'state');
@@ -154,11 +155,17 @@ class CoreState {
   final Thresholds thresholds;
   final int uptimeS;
 
-  /// v2 이후 값이 있으면 지금 Core와 같은 state `v` 4, 없으면 옛 이름의 `v` 1 모양으로 쓴다.
+  /// v2 이후 값이 있으면 지금 Core와 같은 state `v` 5, 없으면 옛 이름의 `v` 1 모양으로 쓴다.
+  /// 음성 결과에 건별 번호가 없으면(v4 이하에서 읽음) `v` 4로 쓴다.
   Map<String, Object?> toJson() {
     final v1 = thresholds.lockReleaseS == null;
+    final uncounted = voice != null && voice!.count == null;
     return {
-      'v': v1 ? 1 : 4,
+      'v': v1
+          ? 1
+          : uncounted
+              ? 4
+              : 5,
       'type': 'state',
       'src': 'core',
       'seq': seq,
@@ -345,6 +352,7 @@ class VoiceResult {
     required this.value,
     required this.accepted,
     required this.reason,
+    this.count,
   });
 
   factory VoiceResult._read(_Reader r, {required int version}) {
@@ -358,6 +366,7 @@ class VoiceResult {
       value: value,
       accepted: r.boolean('accepted'),
       reason: r.stringOrNull('reason'),
+      count: version >= 5 ? r.integer('count', min: 1, max: 0xFFFFFFFF) : null,
     );
   }
 
@@ -370,11 +379,16 @@ class VoiceResult {
   /// 거부 사유 코드. `accepted=true`면 null.
   final String? reason;
 
+  /// Core가 voice 명령을 처리할 때마다 올리는 건별 번호(state v5). 같으면 같은 결과,
+  /// 다르면 내용이 같아도 새 결과다. 크기는 비교하지 않는다. v4 이하에서는 null.
+  final int? count;
+
   Map<String, Object?> toJson() => {
         'last_intent': lastIntent,
         'value': value,
         'accepted': accepted,
         'reason': reason,
+        if (count != null) 'count': count,
       };
 }
 

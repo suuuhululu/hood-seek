@@ -109,7 +109,7 @@ int main() {
   out.pm_valid = true;
   out.reasons = {Reason::kSensorFault, Reason::kUnlockWait};
   out.alert = Alert::kNone;
-  out.voice = VoiceResult{CommandKind::kFanSet, 3, true, std::nullopt};
+  out.voice = VoiceResult{CommandKind::kFanSet, 3, true, std::nullopt, 42};
   Profile prof{};
   prof.P_T_mid = 16, prof.P_T_high = 22, prof.P_T_danger = 30, prof.P_PM_warn = 30, prof.P_PM_smoke = 50;
   prof.P_lock_release_s = 10;
@@ -118,7 +118,7 @@ int main() {
   out.cat_hit = true;
   const StateView view{7, 1000, 1, out, prof, false, false, 0, 0, 9.04, 0.711};
   const auto j = nlohmann::json::parse(build_state_line(view));
-  expect(j["v"] == 4 && j["type"] == "state" && j["src"] == "core" && j["seq"] == 7, "state envelope v4 (#182)");
+  expect(j["v"] == 5 && j["type"] == "state" && j["src"] == "core" && j["seq"] == 7, "state envelope v5 (voice.count)");
   expect(j["p"]["lock_release_left_s"].is_null(), "남은 초 없으면 null (fault)");
   expect(j["p"]["hazard"] == "fault" && j["p"]["fan"]["level"] == 3 && j["p"]["induction"]["level"] == 0, "state 스텁 값");
   expect(j["p"]["reasons"] == nlohmann::json::array({"SENSOR_FAULT", "UNLOCK_WAIT"}), "reasons 문자열");
@@ -127,6 +127,7 @@ int main() {
   expect(j["p"]["sensors"]["pm"]["baseline"].is_null(), "baseline 없으면 null");
   expect(j["p"]["vision"]["person"] == false && j["p"]["vision"]["cat"] == false, "vision fresh=false면 person·cat false");
   expect(j["p"]["voice"]["last_intent"] == "FAN_SET" && j["p"]["voice"]["value"] == 3 && j["p"]["voice"]["reason"].is_null(), "voice 결과");
+  expect(j["p"]["voice"]["count"] == 42, "voice.count = 건별 번호 (state v5)");
   expect(j["p"]["thresholds"]["t_high"] == 22 && j["p"]["thresholds"]["pm_smoke"] == 50, "thresholds = Profile 사본");
   expect(j["p"]["thresholds"]["lock_release_s"] == 10, "thresholds.lock_release_s = P_lock_release_s 사본");
   Outputs counting = out;  // locked_danger ∧ caution에서 7초 남음 → 정수로 나간다 (contracts/examples/state.lock-release.json)

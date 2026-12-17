@@ -26,8 +26,8 @@ Q3 E2 안내 음성 5개와 CAUTION은 기존 파일을 유지한다. 사용자 
 ## 형식과 검증 범위
 
 - 현재 파일 9개는 모두 48 kHz·mono·PCM16 WAV, 클리핑 0이다. `manifest.json`의 파일별 길이·sha256과 `SHA256SUMS`를 함께 확인했다. `python3 make_chimes.py`를 실행해도 선택한 차임·조작음 4개의 바이트가 동일하다.
-- 음성 5개는 −19 LUFS 목표로 조정한 기존 Q3 E2 파일이다. 선택 E2 보존 파일·CAUTION·APP_START의 음량은 원본을 유지한다. TOUCH_FEEDBACK은 사용자가 청취해 확정한 V5의 작은 음량을 보존했다.
-- **과거 검증의 범위**: #137의 전체 파일 전사 7/7 DROP과 ReSpeaker 재유입 7개×10회(62+8회) 실행 intent 0·송신 0은 당시 7개 해시에 대한 결과다. 그 시험에는 이번 새 WARNING·TOUCH_FEEDBACK이 포함되지 않았다. 음성 5개와 CAUTION은 같은 파일이며 APP_START는 당시 WARNING과 같은 바이트다.
+- 음성 5개는 −19 LUFS 목표로 조정한 기존 Q3 E2 파일이었고, 12/7 경고 음성 4개와 WARNING을 −17 LUFS로 올렸다(아래 「음량 맞춤」). 선택 E2 보존 파일·CAUTION·APP_START의 음량은 원본을 유지한다. TOUCH_FEEDBACK은 사용자가 청취해 확정한 V5의 작은 음량을 보존했다.
+- **과거 검증의 범위** (12/7 음량 맞춤 전 해시 기준 — 새 해시로 재유입 시험은 다시 하지 않았다): #137의 전체 파일 전사 7/7 DROP과 ReSpeaker 재유입 7개×10회(62+8회) 실행 intent 0·송신 0은 당시 7개 해시에 대한 결과다. 그 시험에는 이번 새 WARNING·TOUCH_FEEDBACK이 포함되지 않았다. 음성 5개와 CAUTION은 같은 파일이며 APP_START는 당시 WARNING과 같은 바이트다.
 - 당시 재유입 ASR 결과는 DROP 35·NONE 1이고 NONE 포함 노드 candidates 카운터는 1이었다. 시험 입력을 ReSpeaker로 옮겨 매 재생 확인한 조건이며 운영 노드 자동 라우팅 전체의 증거로 확대하지 않는다. [#137 보고서](../../../inbox/이수현/2026-10-25-q3-e2-audio-replacement.md)에 조건·해시를 남겼다.
 - 기존 음성 5개는 [PM 청취 승인](https://github.com/lambdaramji/HOOD-SEEK/pull/137#issuecomment-6396473963) 뒤 파일을 바꾸지 않았다. 10/26 새 WARNING·TOUCH_FEEDBACK은 Pi5·ReSpeaker 실제 재유입 각 10회에서 실행 후보 0·송신 0이며, USB 출력/입력 경로 20/20과 두 소리 청취를 확인했다. 새 Flutter 앱의 기동·터치 트리거 실기는 별도로 남아 있다.
 - 이번 소프트웨어 검사와 음성 명령 안내 검토는 [#167 보고서](../../../inbox/이수현/2026-10-26-audio-feedback-and-voice-result-proposal.md)에 구분한다.
@@ -48,3 +48,30 @@ Q3 E2 안내 음성 5개와 CAUTION은 기존 파일을 유지한다. 사용자 
 ## 출력 복구와 음원 교체 범위
 
 [#134](https://github.com/lambdaramji/HOOD-SEEK/pull/134)는 출력 복구 문서·주석만 다루고 당시 Supertonic/PM 음원을 바꾸지 않았다. Qwen Q3 E2 음원·라이선스·제작/검증 기록은 [#137](https://github.com/lambdaramji/HOOD-SEEK/pull/137)의 교체 범위다. 출력 복구·음원 교체는 음성노드를 자동 기동하거나 발행을 켜는 변경이 아니다.
+
+## 음량 맞춤 — 2026-12-07
+
+경고가 안내보다 작게 들리지 않도록 경고 쪽을 안내 음성 수준으로 올렸다. 안내 음성·결과 음성은 바꾸지 않았다.
+
+| 파일 | 이전 LUFS | 이후 LUFS | 바꾼 방법 | 피크 dBFS |
+|---|---:|---:|---|---:|
+| `DANGER.wav` | −18.92 | −17.00 | 기존 PCM16에 +1.92 dB 일정 이득 | −5.29 |
+| `CAT_LOCK.wav` | −18.58 | −17.00 | +1.58 dB 일정 이득 | −3.40 |
+| `CMD_REJECTED.wav` | −18.42 | −17.00 | +1.42 dB 일정 이득 | −3.28 |
+| `OFFLINE.wav` | −18.57 | −17.00 | +1.57 dB 일정 이득 | −3.10 |
+| `WARNING.wav` | −20.94 | −17.00 | `make_chimes.py`의 `WARNING_RMS_DB` −20.0 → −16.06으로 다시 생성 (음색 같음) | −12.03 |
+
+- 측정: pyloudnorm 통합 라우드니스(ITU-R BS.1770), 12/7 Mac. 모두 클리핑 0.
+- 기준: 자주 듣는 안내 음성 `results/RESULT_FAN_1·2·3` −17.08, `OFFLINE_RECOVER` −17.03 [실측 12/7]. 안내 음성 쪽 실측은 −18.76 ~ −16.21로 「−19 목표」와 다르며, 가장 큰 `results/RESULT_UNSUPPORTED`(−16.21)는 그대로 두었다.
+- WARNING을 작게 둔 원래 이유(「정상 조리 중에 울리므로」, `make_chimes.py` 주석)는 D-059 이후 맞지 않는다. 지금 WARNING은 과열·과한 연기에만 울린다.
+- 그대로 둔 것: `OFFLINE_RECOVER`(이미 −17.03), `CAUTION`(D-059부터 재생 안 함), `APP_START`, `TOUCH_FEEDBACK`. `python3 make_chimes.py`를 다시 실행하면 4개 차임이 모두 같은 바이트로 나온다.
+- 이전 해시는 `manifest.json` 각 항목의 `loudness_revision.previous_sha256`에 남겼다.
+
+```bash
+# 다시 재기 (pyloudnorm·soundfile 필요)
+python3 -c "import glob,soundfile as sf,pyloudnorm as p
+for f in sorted(glob.glob('*.wav'))+sorted(glob.glob('results/*.wav')):
+  x,r=sf.read(f)
+  print(f, round(p.Meter(r).integrated_loudness(x),2) if len(x)>r*0.4 else '-')"
+shasum -a 256 -c SHA256SUMS
+```

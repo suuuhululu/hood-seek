@@ -1,4 +1,5 @@
 #include "v4l2_camera.hpp"
+#include "vision.hpp"
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <poll.h>
@@ -7,6 +8,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <opencv2/imgproc.hpp>
 
@@ -117,6 +119,36 @@ V4L2Camera::~V4L2Camera() {
   for (auto& buffer : buffers_)
     if (buffer.start) munmap(buffer.start, buffer.length);
   close(fd_);
+}
+
+std::vector<V4L2Camera::Control> V4L2Camera::controls() {
+  std::vector<Control> found;
+  v4l2_queryctrl query{};
+  // NEXT_CTRL walks every control the driver has, including the camera class (exposure) ones.
+  for (query.id = V4L2_CTRL_FLAG_NEXT_CTRL; xioctl(fd_, VIDIOC_QUERYCTRL, &query) == 0; query.id |= V4L2_CTRL_FLAG_NEXT_CTRL) {
+    if ((query.flags & V4L2_CTRL_FLAG_DISABLED) || query.type == V4L2_CTRL_TYPE_CTRL_CLASS) continue;
+    if (query.type != V4L2_CTRL_TYPE_INTEGER && query.type != V4L2_CTRL_TYPE_BOOLEAN && query.type != V4L2_CTRL_TYPE_MENU) continue;
+    v4l2_control current{};
+    current.id = query.id;
+    if (xioctl(fd_, VIDIOC_G_CTRL, &current) < 0) continue;
+    query.name[sizeof query.name - 1] = 0;
+    found.push_back({query.id, control_key(reinterpret_cast<const char*>(query.name)), query.minimum, query.maximum, current.value});
+  }
+  return found;
+}
+
+std::string V4L2Camera::set_control(const std::string& key, int value) {
+  for (const auto& control : controls()) {
+    if (control.key != key) continue;
+    if (value < control.minimum || value > control.maximum)
+      return key + "=" + std::to_string(value) + " outside " + std::to_string(control.minimum) + ".." + std::to_string(control.maximum);
+    v4l2_control wanted{};
+    wanted.id = control.id;
+    wanted.value = value;
+    if (xioctl(fd_, VIDIOC_S_CTRL, &wanted) < 0) return key + "=" + std::to_string(value) + " refused: " + std::strerror(errno);
+    return "";
+  }
+  return key + " is not a control of this camera";
 }
 
 bool V4L2Camera::read(cv::Mat& out) {

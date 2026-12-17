@@ -110,7 +110,7 @@ struct Inputs {
   bool pm_saturated = false;  // pm25가 센서 상한에서 잘림 → tsize를 믿지 않고 연기형으로 본다 (#65 10/23)
 
   std::uint64_t vision_rx_ms;         // 마지막 vision 메시지 수신 시각 (§2.4)
-  std::vector<VisionObs> vision_msgs;  // 지난 tick 이후 받은 vision 메시지, 도착 순서 (≈3 Hz > tick 2 Hz, #57 정인 ①)
+  std::vector<VisionObs> vision_msgs;  // 지난 tick 이후 받은 vision 메시지, 도착 순서. 0개인 tick도 있다 (--top-rows로 간격 ≈0.55 s > tick 0.5 s, #251)
 
   bool fan_ack;  // 팬 ESP32 ACK가 2 s 안에 옴 (#56, F5)
   bool ind_ack;  // 쿡탑 ESP32 ACK가 2 s 안에 옴 (#56, F6)
@@ -123,6 +123,9 @@ struct VoiceResult {
   std::optional<int> value;  // kFanSet이면 1..3
   bool accepted;
   std::optional<RejectReason> reason;  // accepted면 nullopt
+  // 부팅 후 voice 명령을 처리할 때마다(수락·거부 모두) +1, 1부터 (state v5 `voice.count`, D-072).
+  // 내용이 같은 결과를 앱이 건별로 구분하는 데만 쓴다. 판정에는 쓰지 않는다.
+  std::uint32_t count;
 };
 
 // Core가 state.p와 UART 명령(FAN n / IND n / LOCK x)으로 옮긴다.
@@ -141,7 +144,7 @@ struct Outputs {
   std::optional<double> pm_baseline;  // 초기 구간이거나 PM 무효면 nullopt
   bool vision_fresh;  // state.vision.fresh (#57 정인 ②)
   bool person_seen;   // state.vision.person = 최근 P_vision_fresh_s 안 사람 (score 임계 적용)
-  bool cat_hit;       // state.vision.cat = 이번 tick cat_hit
+  bool cat_hit;       // state.vision.cat = 최근 P_vision_fresh_s 안 cat_hit (표시용, 잠금·해제 판정은 메시지 기준 그대로)
   std::vector<Reason> reasons;
   Alert alert;
   std::optional<VoiceResult> voice;  // 부팅 후 voice 명령이 없으면 nullopt
@@ -191,6 +194,7 @@ class Policy {
   std::optional<std::uint64_t> fresh_since_ms_;  // vision이 신선해진 시각 (unknown 구간은 absent에 안 셈)
 
   int cat_run_ = 0;
+  std::optional<std::uint64_t> last_cat_ms_;  // 마지막 cat_hit — 표시(state.vision.cat, CAT_NEAR)만 유지한다
   std::optional<std::uint64_t> cat_clear_since_ms_;
 
   Lock lock_ = Lock::kUnlocked;  // 위험·반려동물 잠금만. 사용자 잠금은 아래 플래그(출력에서만 합친다)

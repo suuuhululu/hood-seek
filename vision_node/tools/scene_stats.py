@@ -5,8 +5,10 @@
 P_cat_score 이상 ∧ ROI 겹침 P_cat_overlap 이상이면 hit로 센다 — Core와 같은 기준(설계서 §3.4·§5.2).
   --expect empty  빈 장면(ⓔ): 사람 판정 0장이고 최고 점수가 기준에서 NEAR 넘게 떨어져야 통과
   --expect cat    인형이 있는 장면(ⓓ): P_cat_hits 연속 hit이 한 번이라도 나와야 통과(잠글 수 있음)
+  --expect person 사람이 조리 자리에 있는 장면: 기록 처음부터 끝까지 사람이 끊긴 가장 긴 시간이
+                  P_cat_absent_s보다 짧아야 통과(고양이 감시가 시작되지 않음), P_vision_fresh_s 이상이면 주의
 
-  python3 vision_node/tools/scene_stats.py --roi vision_node/config/roi.json --profile profiles/default.json [--expect empty|cat] <기록.jsonl>...
+  python3 vision_node/tools/scene_stats.py --roi vision_node/config/roi.json --profile profiles/default.json [--expect empty|cat|person] <기록.jsonl>...
 """
 import argparse
 import json
@@ -26,7 +28,7 @@ def gaps(times):
 
 
 def report(path, points, p, expect):
-    rows = [r for r in map(json.loads, open(path)) if "seq" in r]
+    rows = [r for r in map(json.loads, open(path)) if "best" in r]   # event=exposure 줄에도 seq가 있다(--exposure-steps)
     if not rows:
         print(f"== {Path(path).name}: 기록 없음")
         return
@@ -74,13 +76,30 @@ def report(path, points, p, expect):
             print(f"   고양이 실패: {k}연속 hit이 없어 잠기지 않음 — 인형 자세·위치 확인, 안 되면 영상 클립")
         else:
             print(f"   고양이 통과: 감시가 시작돼 있으면 처음 {k}연속까지 {first:.1f} s")
+    elif expect == "person":
+        # 사람이 계속 있어야 하는 장면이라 처음 감지 전·마지막 감지 뒤도 끊김으로 센다.
+        # Core: 마지막 감지 뒤 P_vision_fresh_s가 지나면 「사람 보임」이 꺼져 고양이 잠금 해제 셈(P_cat_cooldown_s)이
+        # 처음부터 다시 시작되고, P_cat_absent_s가 지나면 고양이 감시가 시작된다 (policy.cpp 3·4절, D-060).
+        if not seen:
+            print(f"   사람 실패: 사람 판정 0장(최고 {score[top]:.4f}) — 자세·거리·조명부터 확인")
+        else:
+            worst = max(gaps([t[0]] + seen + [t[-1]]))
+            rate = 100 * len(seen) / len(rows)
+            if worst >= p["P_cat_absent_s"]:
+                print(f"   사람 실패: 가장 긴 끊김 {worst:.2f} s(처음·끝 포함) ≥ 고양이 감시 {p['P_cat_absent_s']} s"
+                      " — 이 조건에서는 인형이 ROI에 있으면 사람 앞에서 잠길 수 있음")
+            elif worst >= p["P_vision_fresh_s"]:
+                print(f"   사람 주의: 가장 긴 끊김 {worst:.2f} s(처음·끝 포함) ≥ {p['P_vision_fresh_s']} s"
+                      " — 재실은 유지되지만 고양이 잠금 해제 셈이 처음부터 다시 시작됨")
+            else:
+                print(f"   사람 통과: 가장 긴 끊김 {worst:.2f} s(처음·끝 포함), 감지 {rate:.1f} %")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--roi", required=True, help="기록할 때 쓴 roi.json (scene_check.sh가 Pi 5에서 함께 받음)")
-    ap.add_argument("--profile", required=True, help="P_person_score·P_cat_* 값을 읽을 profile")
-    ap.add_argument("--expect", choices=("empty", "cat"))
+    ap.add_argument("--profile", required=True, help="P_person_score·P_cat_*·P_vision_fresh_s 값을 읽을 profile")
+    ap.add_argument("--expect", choices=("empty", "cat", "person"))
     ap.add_argument("logs", nargs="+")
     a = ap.parse_args()
     points = validate_roi(json.load(open(a.roi)))["points"]

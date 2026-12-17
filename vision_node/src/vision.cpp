@@ -1,5 +1,6 @@
 #include "vision.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -85,9 +86,14 @@ Config Config::from_json(const Json& j) {
     else if (k == "nms_iou") c.nms_iou = v.get<float>();
     else if (k == "watch_classes") c.watch_classes = coco_ids(v, "watch_classes");
     else if (k == "cat_classes") c.cat_classes = coco_ids(v, "cat_classes");
+    else if (k == "exposure_clip_share") c.exposure_clip_share = v.get<float>();
+    else if (k == "exposure_dark_mean") c.exposure_dark_mean = v.get<float>();
+    else if (k == "exposure_hold_frames") c.exposure_hold_frames = v.get<int>();
     else throw std::runtime_error("unknown configuration key: " + k);
   }
-  unit(c.detection_floor); unit(c.nms_iou);
+  unit(c.detection_floor); unit(c.nms_iou); unit(c.exposure_clip_share);
+  require(c.exposure_dark_mean >= 0 && c.exposure_dark_mean <= 255, "exposure_dark_mean must be in [0, 255]");
+  require(c.exposure_hold_frames >= 1 && c.exposure_hold_frames <= 1000, "exposure_hold_frames must be in [1, 1000]");
   // Lowering the noise floor is allowed for #49 measurements; raising it would be a judgment threshold (SafetyCore's P_*_score).
   require(c.detection_floor > 0 && c.detection_floor <= 0.10F, "detection_floor must be in (0, 0.10]");
   require(c.resize_mode == "stretch" || c.resize_mode == "letterbox", "resize_mode must be stretch or letterbox");
@@ -253,5 +259,79 @@ std::string encode_line(const Json& message) {
   auto line = message.dump() + '\n';
   require(line.size() <= 4096, "message exceeds the 4096-byte line limit");
   return line;
+}
+std::string control_key(const std::string& name) {
+  std::string key;
+  for (unsigned char ch : name) {
+    if (std::isalnum(ch)) key += static_cast<char>(std::tolower(ch));
+    else if (!key.empty() && key.back() != '_') key += '_';
+  }
+  while (!key.empty() && key.back() == '_') key.pop_back();
+  return key;
+}
+
+std::vector<std::pair<std::string, int>> parse_controls(const std::string& spec) {
+  std::vector<std::pair<std::string, int>> out;
+  for (size_t begin = 0; begin <= spec.size();) {
+    size_t end = spec.find(',', begin);
+    if (end == std::string::npos) end = spec.size();
+    const std::string item = spec.substr(begin, end - begin);
+    const size_t eq = item.find('=');
+    if (eq == std::string::npos || eq == 0 || eq + 1 == item.size()) throw std::runtime_error("camera control must be key=integer: " + item);
+    const std::string key = item.substr(0, eq), text = item.substr(eq + 1);
+    if (control_key(key) != key) throw std::runtime_error("camera control key must be lower_snake_case: " + key);
+    size_t consumed = 0; int value = 0;
+    try { value = std::stoi(text, &consumed); } catch (const std::exception&) { consumed = 0; }
+    if (consumed != text.size()) throw std::runtime_error("camera control must be key=integer: " + item);
+    out.emplace_back(key, value);
+    begin = end + 1;
+  }
+  return out;
+}
+
+int floor_rows(const Roi& roi) {
+  require(!roi.points.empty(), "ROI has no points");
+  float top = roi.points.front().y;
+  for (const auto& p : roi.points) top = std::min(top, p.y);
+  return std::clamp(static_cast<int>(std::floor(top)), 0, roi.frame_h);
+}
+
+StripLight strip_light(const cv::Mat& bgr, int rows) {
+  require(!bgr.empty() && bgr.type() == CV_8UC3, "strip_light needs an 8-bit BGR frame");
+  require(rows >= 1 && rows <= bgr.rows, "strip rows outside the frame");
+  cv::Mat gray;
+  cv::cvtColor(bgr.rowRange(0, rows), gray, cv::COLOR_BGR2GRAY);
+  cv::Mat washed = gray >= 250;
+  return {static_cast<double>(cv::countNonZero(washed)) / static_cast<double>(gray.total()), cv::mean(gray)[0]};
+}
+
+std::vector<int> parse_exposure_steps(const std::string& spec) {
+  std::vector<int> out;
+  size_t begin = 0;
+  while (true) {
+    const size_t end = spec.find(',', begin);
+    const std::string item = spec.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+    size_t consumed = 0; int value = 0;
+    try { value = std::stoi(item, &consumed); } catch (const std::exception&) { consumed = 0; }
+    if (item.empty() || consumed != item.size() || value < 1 || value > 100000) throw std::runtime_error("exposure steps must be positive integers: " + spec);
+    if (!out.empty() && value >= out.back()) throw std::runtime_error("exposure steps must go from longest to shortest: " + spec);
+    out.push_back(value);
+    if (end == std::string::npos) break;
+    begin = end + 1;
+  }
+  if (out.size() > 8) throw std::runtime_error("at most 8 exposure steps");
+  return out;
+}
+
+int exposure_step(int current, int steps, const StripLight& light, const Config& config) {
+  require(steps >= 1 && current >= 0 && current <= steps, "exposure step outside the ladder");
+  if (light.clipped > config.exposure_clip_share) return std::min(current + 1, steps);
+  if (light.mean < config.exposure_dark_mean) return std::max(current - 1, 0);
+  return current;
+}
+
+int exposure_hold(int held, int previous, int want, int current) {
+  if (want == current) return 0;
+  return want == previous ? held + 1 : 1;
 }
 }  // namespace hoodseek

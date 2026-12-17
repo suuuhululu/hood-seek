@@ -55,7 +55,7 @@
 ## HOOD&SEEK 경계
 
 - Pi 4 SafetyCore(C++)가 유일한 판정입니다. 센서 읽기, Policy::tick, UART 집행, TCP state 발행을 담당합니다.
-- Pi 5 vision-node·voice-node는 관측·의도를 TCP로 보고만 하고 누적값·디바운스를 두지 않습니다.
+- Pi 5 vision-node·voice-node는 관측·의도를 TCP로 보고만 하고 누적값·디바운스를 두지 않습니다. 예외: vision의 노출 유지 카운터(`--exposure-steps`)는 카메라 노출만 바꾸고, Core로 보내는 vision 메시지에는 넣지 않습니다(CLAUDE.md 아키텍처 표).
 - ESP32 2대는 명령을 집행하고 UART 명령이 3초 끊기면 팬 3단 / 쿡탑 OFF+잠금 표시 fail-safe를 적용합니다.
 - Flutter는 SafetyCore가 확정한 state를 표시하고 ui_cmd 4종(FAN_SET 0..3, IND_SET 0..3, ACK_ALERT, USER_LOCK 0..1)만 보냅니다. ACK_ALERT는 위험 잠금 해제의 필요조건 하나일 뿐 잠금을 직접 풀지 못하고, USER_LOCK은 사용자 잠금만 켜고 끕니다(위험·반려동물 잠금은 못 풂, D-058). 안전 기준 변경은 허용하지 않습니다.
 - TCP·UART·JSON 경계에서는 범위, 타입, seq, 신선도와 allowlist를 검증합니다.

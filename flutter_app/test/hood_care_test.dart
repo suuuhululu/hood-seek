@@ -8,6 +8,7 @@ import 'package:hood_seek/data/hood_care.dart';
 import 'package:hood_seek/data/hood_care_store.dart';
 import 'package:hood_seek/data/kitchen_feed.dart';
 import 'package:hood_seek/screens/hood_care_card.dart';
+import 'package:hood_seek/widgets/hs.dart';
 
 /// 데모 idle state에서 팬과 사유 코드만 바꾼다. 계약 파서를 그대로 통과시킨다.
 CoreState _state(
@@ -98,6 +99,32 @@ void main() {
     expect(care.daysLeft(), isNull);
   });
 
+  group('snoozed (#264 일주일 뒤 알림)', () {
+    final at = DateTime(2026, 12, 6, 19, 42);
+
+    test('미룬 시각부터 7일 미만이면 미룬 기간, 딱 7일째부터는 아니다', () {
+      final care = HoodCare(snoozedAt: at);
+      expect(HoodCare().snoozed(at), isFalse); // 미룬 적 없음
+      expect(care.snoozed(at), isTrue);
+      expect(
+          care.snoozed(at.add(snoozeFor - const Duration(seconds: 1))), isTrue);
+      expect(care.snoozed(at.add(snoozeFor)), isFalse);
+      expect(care.snoozed(at.add(const Duration(days: 30))), isFalse);
+    });
+
+    test('지금이 미룬 시각보다 앞서면(Pi 5 시계가 뒤로 감) 끝난 것으로 본다', () {
+      final care = HoodCare(snoozedAt: at);
+      expect(care.snoozed(at.subtract(const Duration(seconds: 1))), isFalse);
+      expect(care.snoozed(DateTime(1970, 1, 1, 9)), isFalse);
+    });
+
+    test('「청소했어요」는 미룸도 지운다', () {
+      final care = HoodCare(levelSeconds: 5, snoozedAt: at)..clean(_day2);
+      expect(care.snoozedAt, isNull);
+      expect(care.snoozed(_day2), isFalse);
+    });
+  });
+
   group('daysLeft·progress', () {
     test('기록된 날이 2일 미만이면 null', () {
       final care = HoodCare(levelSeconds: 10800, daily: {'2026-10-25': 10800});
@@ -144,6 +171,36 @@ void main() {
       expect(back.cleanedAt!.isUtc, isFalse);
     });
 
+    test('snoozed_at 없는 옛 파일도 읽고, 미루지 않았으면 그 키를 쓰지 않는다 (#264)', () {
+      // #264 전 앱이 쓴 파일 그대로: 키 넷.
+      final old = <String, Object?>{
+        'level_seconds': 216100.5,
+        'smoke_seconds': 12.0,
+        'cleaned_at': '2026-10-26T00:00:00.000Z',
+        'daily': {'2026-12-05': 3600.0},
+      };
+      final care = HoodCare.fromJson(old);
+      expect(care.levelSeconds, 216100.5);
+      expect(care.snoozedAt, isNull);
+      // 옛 앱은 키가 이 넷과 다르면 깨진 파일로 보고 0부터 센다 — 되돌려도 읽히게 넷만 쓴다.
+      expect(care.toJson().keys.toSet(),
+          {'level_seconds', 'smoke_seconds', 'cleaned_at', 'daily'});
+      expect(HoodCare.fromJson({...old, 'snoozed_at': null}).snoozedAt, isNull);
+    });
+
+    test('미룬 시각은 미룬 동안만 snoozed_at(UTC)으로 쓰고 다시 읽는다', () {
+      final at = DateTime(2026, 12, 6, 19, 42);
+      final care = HoodCare(levelSeconds: 216001, snoozedAt: at);
+      final json =
+          jsonDecode(jsonEncode(care.toJson())) as Map<String, Object?>;
+      expect(json['snoozed_at'], at.toUtc().toIso8601String());
+      final back = HoodCare.fromJson(json);
+      expect(back.snoozedAt!.isAtSameMomentAs(at), isTrue);
+      expect(back.snoozedAt!.isUtc, isFalse);
+      back.clean(_day2);
+      expect(back.toJson().containsKey('snoozed_at'), isFalse);
+    });
+
     test('모르는 키·빠진 키·잘못된 타입은 FormatException', () {
       Map<String, Object?> ok() => HoodCare(levelSeconds: 1).toJson();
       final bad = <Map<String, Object?>>[
@@ -153,6 +210,10 @@ void main() {
         {...ok(), 'smoke_seconds': -1},
         {...ok(), 'cleaned_at': 12},
         {...ok(), 'cleaned_at': '어제'},
+        {...ok(), 'snoozed_at': 12},
+        {...ok(), 'snoozed_at': '내일'},
+        // snoozed_at이 있어도 나머지 넷은 그대로 다 있어야 한다.
+        {...(ok()..remove('daily')), 'snoozed_at': '2026-12-06T10:42:00.000Z'},
         {...ok(), 'daily': []},
         {
           ...ok(),
@@ -245,7 +306,7 @@ void main() {
 
   group('HoodCareCard', () {
     Future<void> pump(WidgetTester tester, HoodCare care,
-        {String? notice, VoidCallback? onCleaned}) async {
+        {String? notice, VoidCallback? onClean}) async {
       tester.view.physicalSize = const Size(1920, 1080);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -256,34 +317,37 @@ void main() {
               width: 750,
               height: 162,
               child: HoodCareCard(
-                  care: care, notice: notice, onCleaned: onCleaned ?? () {}),
+                  care: care, notice: notice, onClean: onClean ?? () {}),
             ),
           ),
         ),
       ));
     }
 
-    testWidgets('「청소했어요」 → 확인 창 → 되돌리기에서만 onCleaned', (tester) async {
-      var cleaned = 0;
-      await pump(tester, HoodCare(), onCleaned: () => cleaned++);
+    testWidgets('「청소했어요」는 onClean만 부른다 — 확인 창은 부르는 쪽이 띄운다 (#264)',
+        (tester) async {
+      var asked = 0;
+      await pump(tester, HoodCare(), onClean: () => asked++);
       expect(find.textContaining('청소 기록 없음'), findsOneWidget);
       expect(find.text('기록이 쌓이면 알려 드릴게요'), findsOneWidget);
-      expect(find.text('기준 60 단·시간 (제안)'), findsOneWidget);
+      expect(find.text('0%'), findsOneWidget);
+      expect(find.text('0.0 / 60 단·시간 (제안)'), findsOneWidget);
 
       await tester.tap(find.text('청소했어요'));
       await tester.pumpAndSettle();
-      expect(find.text('누적을 0으로 되돌릴까요?'), findsOneWidget);
-      await tester.tap(find.text('취소'));
-      await tester.pumpAndSettle();
-      expect(find.text('누적을 0으로 되돌릴까요?'), findsNothing);
-      expect(cleaned, 0);
+      expect(asked, 1);
+      expect(find.byType(CleanDialog), findsNothing);
+    });
 
-      await tester.tap(find.text('청소했어요'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('되돌리기'));
-      await tester.pumpAndSettle();
-      expect(find.text('누적을 0으로 되돌릴까요?'), findsNothing);
-      expect(cleaned, 1);
+    testWidgets('100% 미만이면 테두리 버튼, 100% 이상이면 검정 1차 버튼 (#264 C)',
+        (tester) async {
+      HsButton button() =>
+          tester.widget<HsButton>(find.widgetWithText(HsButton, '청소했어요'));
+      await pump(tester, HoodCare(levelSeconds: cleanAfterLevelSeconds - 1));
+      expect(button().primary, isFalse);
+      await pump(tester, HoodCare(levelSeconds: cleanAfterLevelSeconds));
+      expect(button().primary, isTrue);
+      expect(button().background, Hs.t1); // 위험 확인(LG 레드)과 섞이지 않게 검정
     });
 
     testWidgets('값·예측·청소 시각·알림을 750×162에 그린다 (#156 배치)', (tester) async {
@@ -297,8 +361,19 @@ void main() {
         ),
         notice: hoodCareSaveFailed,
       );
-      expect(find.text('6.0'), findsOneWidget);
+      // 큰 숫자는 퍼센트, 「단·시간」은 오른쪽 아래 작은 두 줄에만 (#273).
       expect(find.text('10%'), findsOneWidget);
+      expect(find.text('청소 권장'), findsOneWidget);
+      // 작은 「청소 권장」이 앞, 큰 퍼센트가 뒤 — 알림 칩 「청소 권장 n%」와 같은 순서 (PM #274 리뷰).
+      expect(tester.getTopLeft(find.text('청소 권장')).dx,
+          lessThan(tester.getTopLeft(find.text('10%')).dx));
+      expect(find.text('6.0 / 60 단·시간 (제안)'), findsOneWidget);
+      expect(find.text('3단으로 1시간 = 3 단·시간'), findsOneWidget);
+      expect(find.text('단·시간 가동'), findsNothing);
+      expect(
+          tester.getSize(find.text('10%')).height,
+          greaterThan(
+              tester.getSize(find.text('6.0 / 60 단·시간 (제안)')).height * 2));
       expect(find.textContaining('연기 중 가동 3시간 5분'), findsOneWidget);
       expect(find.text('이 속도면 약 18일 뒤 청소할 때예요'), findsOneWidget);
       expect(find.textContaining('마지막 청소 10월 20일'), findsOneWidget);
@@ -318,7 +393,69 @@ void main() {
     testWidgets('기준을 넘으면 「청소할 때가 됐어요」', (tester) async {
       await pump(tester, HoodCare(levelSeconds: 259200));
       expect(find.text('청소할 때가 됐어요'), findsOneWidget);
+      // 100%를 넘으면 그대로 보인다(100%로 자르지 않음).
       expect(find.text('120%'), findsOneWidget);
+      expect(find.text('72.0 / 60 단·시간 (제안)'), findsOneWidget);
+    });
+  });
+
+  group('CleanDialog (#264 B)', () {
+    Future<List<bool?>> open(WidgetTester tester, HoodCare care) async {
+      final results = <bool?>[];
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => results.add(await showDialog<bool>(
+                context: context, builder: (_) => CleanDialog(care: care))),
+            child: const Text('열기'),
+          ),
+        ),
+      ));
+      return results;
+    }
+
+    testWidgets('문구는 요청 문서대로, 「청소 완료」만 true로 닫힌다', (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final results = await open(tester,
+          HoodCare(levelSeconds: 217440, cleanedAt: DateTime(2026, 10, 26, 9)));
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+      final today = DateTime.now();
+      for (final text in [
+        '후드를 청소하셨나요?',
+        '확인하면 가동 기록이 0%부터 다시 쌓여요.',
+        '청소 권장',
+        '100%',
+        '0%',
+        '마지막 청소',
+        '10월 26일',
+        '오늘 ${today.month}월 ${today.day}일',
+        '0으로 돌린 기록은 되살릴 수 없어요 · 기록은 이 기기 안에만 남아요',
+      ]) {
+        expect(find.text(text), findsOneWidget, reason: text);
+      }
+      // 옛 문구는 남기지 않는다. 「되돌리기」는 실행 취소로 읽힐 수 있어 「청소 완료」로 바꿨다.
+      expect(find.text('누적을 0으로 되돌릴까요?'), findsNothing);
+      expect(find.text('되돌리기'), findsNothing);
+      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('청소 완료'));
+      await tester.pumpAndSettle();
+      expect(results, [false, true]);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('청소 기록이 없으면 「기록 없음」에서 오늘로', (tester) async {
+      await open(tester, HoodCare(levelSeconds: 108000));
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+      expect(find.text('50%'), findsOneWidget);
+      expect(find.text('기록 없음'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hoodseek.local/contracts/state.schema.json",
-  "title": "HOOD&SEEK TCP state (v 4)",
-  "description": "SafetyCore → 모든 클라이언트, 2 Hz + 변화 즉시. SafetyCore가 확정한 판정 결과. Flutter는 이 값을 표시만 하고 임계값 비교를 하지 않는다 (설계서 §2.3·§3.2·§5.4). v 2(#116): 잠금 해제 남은 초 lock_release_left_s와 thresholds.lock_release_s를 더함. v 3(D-058·D-059): lock에 사용자 잠금 locked_user를 더함(위험·반려동물 잠금이 있으면 그쪽이 우선). hazard를 정상 조리 low(약불·대기)·mid(중불)·high(강불)와 warning(과열·과한 연기 단독)·danger·fault로 나눔(normal·caution 없앰), 사유 TEMP_MID·TEMP_HIGH, 임계 사본 t_mid·t_high. v4(#182)는 voice.last_intent=IND_SET·value 1..3을 추가한다. ui_cmd·voice는 v1·v2, hello·vision은 v1.",
+  "title": "HOOD&SEEK TCP state (v 5)",
+  "description": "SafetyCore → 모든 클라이언트, 2 Hz + 변화 즉시. SafetyCore가 확정한 판정 결과. Flutter는 이 값을 표시만 하고 임계값 비교를 하지 않는다 (설계서 §2.3·§3.2·§5.4). v 2(#116): 잠금 해제 남은 초 lock_release_left_s와 thresholds.lock_release_s를 더함. v 3(D-058·D-059): lock에 사용자 잠금 locked_user를 더함(위험·반려동물 잠금이 있으면 그쪽이 우선). hazard를 정상 조리 low(약불·대기)·mid(중불)·high(강불)와 warning(과열·과한 연기 단독)·danger·fault로 나눔(normal·caution 없앰), 사유 TEMP_MID·TEMP_HIGH, 임계 사본 t_mid·t_high. v4(#182)는 voice.last_intent=IND_SET·value 1..3을 추가한다. v5(contract-change, PM 조건부 승인 2026-12-01, D-072)는 voice.count(Core가 voice 명령을 처리할 때마다 +1)를 추가해 내용이 같은 결과를 건별로 구분한다. ui_cmd·voice는 v1·v2, hello·vision은 v1.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "type", "src", "seq", "t_ms", "p"],
   "properties": {
-    "v": { "const": 4 },
+    "v": { "const": 5 },
     "type": { "const": "state" },
     "src": { "const": "core" },
     "seq": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
@@ -88,7 +88,7 @@
           "properties": {
             "fresh": { "type": "boolean", "description": "마지막 vision 수신 후 2 s 이내" },
             "person": { "type": "boolean", "description": "person_seen (최근 2 s 안 vision.person.seen)" },
-            "cat": { "type": "boolean", "description": "이번 tick의 cat_hit (seen ∧ score·ROI 조건)" }
+            "cat": { "type": "boolean", "description": "최근 2 s 안의 cat_hit (seen ∧ score·ROI 조건)" }
           },
           "if": { "properties": { "fresh": { "const": false } } },
           "then": { "properties": { "person": { "const": false }, "cat": { "const": false } } }
@@ -100,12 +100,13 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["last_intent", "value", "accepted", "reason"],
+              "required": ["last_intent", "value", "accepted", "reason", "count"],
               "properties": {
                 "last_intent": { "enum": ["FAN_SET", "FAN_OFF", "IND_OFF", "IND_ON", "IND_UP", "IND_DOWN", "NONE", "IND_SET"] },
                 "value": { "type": ["integer", "null"], "minimum": 1, "maximum": 3, "description": "FAN_SET·IND_SET이면 1..3, 그 외 null" },
                 "accepted": { "type": "boolean" },
-                "reason": { "enum": [null, "LOCKED", "HAZARD", "ABSENT", "IND_NOACK", "NO_INTENT"] }
+                "reason": { "enum": [null, "LOCKED", "HAZARD", "ABSENT", "IND_NOACK", "NO_INTENT"] },
+                "count": { "type": "integer", "minimum": 1, "maximum": 4294967295, "description": "v5. 이 결과가 Core 부팅 후 몇 번째로 처리한 voice 명령인지. 수락·거부 모두 +1, ui_cmd·명령 없는 tick에서는 그대로. Core가 재시작하면 voice가 다시 null이 되고 다음 명령부터 1. 4294967295 다음은 1. 앱은 크기 비교 없이 앞 state와 같은지만 본다 — 같으면 같은 결과, 다르면 새 결과. voice가 null이면(부팅 후 명령 없음) count도 없다. envelope seq(연결·tick 단위 순번)와 별개." }
               },
               "allOf": [
                 {

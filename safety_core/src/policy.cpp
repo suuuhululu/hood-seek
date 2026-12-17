@@ -190,6 +190,7 @@ Outputs Policy::tick(const Inputs& in) {
     for (const VisionObs& v : in.vision_msgs) {
       const bool hit = v.cat_seen && v.cat_score >= p_.P_cat_score && v.cat_roi_overlap >= p_.P_cat_overlap;
       cat_any = cat_any || hit;
+      if (hit) last_cat_ms_ = now;
       if (cat_watch) cat_run_ = hit ? cat_run_ + 1 : 0;
     }
   } else {
@@ -202,6 +203,12 @@ Outputs Policy::tick(const Inputs& in) {
   } else {
     cat_clear_since_ms_.reset();
   }
+  // 표시는 사람처럼 최근 P_vision_fresh_s 안의 hit로 유지한다. vision 메시지가 없는 tick에 화면이 「없음」으로
+  // 깜빡이지 않게 하는 것이고, 잠금(cat_run_)·해제(cat_any)는 위 그대로 메시지 기준이다.
+  // fresh &&는 빼지 않는다. fresh는 TCP 수신 시각(vision_rx_ms), last_cat_ms_는 그 메시지를 처리한 tick 시각이라
+  // 기기에서는 최대 한 tick(500 ms) 어긋난다. 이 조건이 없으면 vision이 끊긴 뒤 VISION_STALE과 CAT_NEAR가
+  // 최대 0.5 s 같이 나간다. 시험은 두 시각을 같은 now로 넣어서 이 차이를 잡지 못한다 (#278 임재범 리뷰 1번).
+  const bool cat_shown = fresh && last_cat_ms_ && age_ms(now, *last_cat_ms_) < to_ms(p_.P_vision_fresh_s);
 
   // 5. hazard 전이표 (§3.3) — 위에서부터 첫 일치. 이 if 사다리의 순서가 곧 안전 우선순위다(불변식 ①).
   //    조건을 중간에 끼워 넣으면 우선순위가 바뀌므로 설계서 §3.3과 함께 PR에 근거를 남긴다.
@@ -325,8 +332,10 @@ Outputs Policy::tick(const Inputs& in) {
       induction_level_ = target;
     }
     if (c.source == CommandSource::kVoice) {
+      // 32-bit 끝에서는 1로 돌아간다(0은 쓰지 않음). 2 Hz로 명령이 와도 수십 년 거리라 앱은 같은지만 본다.
+      const std::uint32_t count = voice_ && voice_->count != UINT32_MAX ? voice_->count + 1 : 1;
       voice_ = VoiceResult{c.kind, (c.kind == CommandKind::kFanSet || c.kind == CommandKind::kIndSet) ? std::optional<int>(c.value) : std::nullopt,
-                           accepted, reason};
+                           accepted, reason, count};
     }
   }
 
@@ -370,7 +379,7 @@ Outputs Policy::tick(const Inputs& in) {
   if (release_since_ms_) reasons.push_back(Reason::kHold);
   if (presence_ == Presence::kAbsent) reasons.push_back(Reason::kAbsent);
   if (!fresh) reasons.push_back(Reason::kVisionStale);
-  if (cat_any) reasons.push_back(Reason::kCatNear);
+  if (cat_shown) reasons.push_back(Reason::kCatNear);
   if (lock_ == Lock::kLockedDanger && hazard_ <= Hazard::kMid) {
     reasons.push_back(ack_latched_ ? Reason::kUnlockWait : Reason::kAckWait);
   }
@@ -400,7 +409,7 @@ Outputs Policy::tick(const Inputs& in) {
   if (pm_valid) out.pm_baseline = baseline_;
   out.vision_fresh = fresh;
   out.person_seen = person_seen;
-  out.cat_hit = fresh && cat_any;
+  out.cat_hit = cat_shown;
   out.reasons = std::move(reasons);
   out.alert = alert_;
   out.voice = voice_;

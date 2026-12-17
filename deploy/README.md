@@ -8,12 +8,35 @@ S10 배포는 [설계서 §8.2 빌드·배포 절차](../docs/2026-10-19-s3-s10-
 | [`systemd/hoodseek-vision-node.service`](systemd/hoodseek-vision-node.service), [`systemd/vision-node.env.example`](systemd/vision-node.env.example) | Pi 5 | #77. env 파일은 기기에서 복사해 실제 값으로 고침 |
 | [`systemd/hoodseek-voice-node.service`](systemd/hoodseek-voice-node.service), [`systemd/voice-node.env.example`](systemd/voice-node.env.example) | Pi 5 | #62 후속 PR. 기본 관측 전용, 발행은 기기 env에서 명시 |
 | [`pi5/edid-1920x1080.bin`](pi5/edid-1920x1080.bin) | Pi 5 | #64. 시연 화면 158TF3 1080p EDID, 부팅 뒤마다 적용 (아래 절) |
+| [`booth/`](booth/README.md) — `hs-open.sh` · `hs-close.sh` · `hs-app-restart.sh` · `hs-check.sh` · `hs-env.sh` | 부스 마스터 PC | 전시(12/9 ~ 12/11) 오픈 · 마감 · 판 검사 스크립트(이수현). 기기 주소는 저장소 밖 `~/.hoodseek/site.env`. 판 검사 수정본은 기기 미시험 |
 | vision 모델 v3e — **저장소 밖**(사람 사진으로 학습, #111 PM 결정 2) | Pi 5 `/data/ecoai/assets/models/object_detection/yolox.tflite` | sha256 `31a988c1116afbe5860e0ec77822e78069b8c0a322cbc0e87f6570ac11babbe1`. 사본 세 곳: 빌드 PC `~/hoodseek-train/models/hoodseek_s_v3e_int8.tflite`, Pi 5 `/data/hoodseek/models-test/hoodseek_s_v3e_int8.tflite`, 팀 공용 Google 드라이브 「임베디드SW경진대회_스마트가전_LG전자」 폴더 [실측 10/27: 빌드 PC·Pi 5 사본 sha256 일치, 드라이브는 같은 파일을 올리고 크기만 확인]. [v3e 문서](../inbox/김병직/2026-10-25-cat-model-v3e.md) |
 | Pi 4·Pi 5 IP 표 | — | 사무실 확정 후 (설계서 §1.2) |
 
 설치 위치와 기동 명령은 각 유닛 파일 머리 주석에 있습니다. 재부팅 뒤 자동 기동은 하지 않고 `systemctl start`를 수동으로 합니다(#46 결정 (4)).
 
 기기 IP·계정 같은 환경값은 Git에 커밋하지 않습니다. Flutter는 `--dart-define`으로 주입합니다(설계서 §5.4).
+
+## 주의 — 두 Pi에서 `cp`로 `/dev/null`에 쓰지 않는다
+
+Pi 4·Pi 5의 `cp`는 모두 BusyBox(`/usr/bin/cp -> /usr/bin/busybox.nosuid`, v1.36.1)입니다 [실측 12/4 두 Pi `ls -l $(command -v cp)`]. 대상이 장치 파일이면 데이터를 흘려보내지 않고 **장치를 지운 뒤 같은 이름의 일반 파일을 새로 만듭니다** [실측 12/4 Pi 5 `/tmp`: `mknod c 1 3`으로 만든 문자 장치에 `cp`하자 inode 953 `crw-r--r--` → inode 955 `-rw-r--r--`, `cp exit=0`].
+
+- **12/2 19:35:55 Pi 5에서 실제로 일어났습니다.** Pi 4 무선 진단 중 `cp /data/hoodseek/app/hoodseek.db /dev/null`(읽기 확인용)이 `/dev/null`을 일반 파일로 바꿨습니다. vision이 `--output /dev/null`로 버리는 기록이 그 파일에 쌓여 4 MB `/dev`(devtmpfs)가 차면 vision이 쓰기 실패로 끝났다가 다시 떴습니다(약 2시간 20분마다). 12/3 21:48 아래 방법으로 되살렸습니다.
+- **읽을 수 있는지 확인은** `cat 파일 > /dev/null` 또는 `test -r 파일`(권한만)로 합니다. 셸 리디렉션은 장치를 그대로 엽니다.
+- **점검 때** `ls -l /dev/null` 첫 글자가 `c`(`crw-rw-rw- 1, 3`)인지 봅니다. `-`이면 일반 파일로 바뀐 것입니다.
+
+**되살리는 방법** [실측 12/3 Pi 5, 비전 세션 기록]
+
+```sh
+# 옛 일반 파일을 쥔 프로세스 찾기 — 반드시 [ -f ]를 같이 봄(원래 장치를 쥔 정상 프로세스도 이름은 같음)
+for d in /proc/[0-9]*; do for f in $d/fd/*; do [ "$(readlink $f)" = "/dev/null" ] && [ -f "$f" ] && echo "${d#/proc/} ${f##*/}"; done; done
+# 바꿔치기 — rm을 먼저 하지 않아 /dev/null이 없는 순간이 없음
+mknod -m 666 /dev/null.new c 1 3 && mv -f /dev/null.new /dev/null
+ls -l /dev/null    # crw-rw-rw- 1 root root 1, 3
+systemctl restart hoodseek-vision-node
+systemctl restart hoodseek-voice-node
+```
+
+서비스를 다시 켜는 이유: 바꾸기 전에 `/dev/null`을 연 프로세스는 지워진 옛 파일에 계속 쓰고, 그 파일은 프로세스가 닫을 때까지 `/dev` 공간을 차지합니다. 12/3에는 시스템 서비스 `notification-manager`도 옛 파일을 쥐고 있어서 복구 직후 `/dev` 사용량이 `4096 72 4024 2%`로 바로 줄지 않았고, 12/4 19:11에야 0이 됐습니다 [실측 PM, #261 리뷰]. 시스템 서비스는 건드리지 않고 우리 서비스만 다시 켭니다.
 
 ## voice-node 수동 기동
 
@@ -148,7 +171,138 @@ ssh root@$PI5 'head -n 1 /sys/class/drm/card0-HDMI-A-1/modes'    # 1920x1080
 - Wi-Fi 짧은 멈춤(앱 「안전 장치의 응답이 없어요」): 절전 off, 미러링(`miracast.service`) stop, Pi 5 케이스 뚜껑 닫기·Pi 옆 호일 같은 금속 치우기의 앞뒤를 쟀습니다 [실측 11/3, `docs/hardware-facts.md` §11, #215]. vision 유닛이 켤 때 절전 off와 미러링 stop을 함께 합니다(`ExecStartPre`, 실패해도 vision은 켬) [실측 11/4 19:33 Pi 5: 미러링을 켠 채 `systemctl restart hoodseek-vision-node` → journal `Starting HOOD&SEEK vision-node` 19:33:29.147 → `Stopped Atlas Miracast Service` .163 → `Started` .167, `pgrep miracast` 출력 없음, `Power save: off`, `NRestarts=0`. 경로 `/usr/sbin/iw` · `/usr/bin/systemctl`(`command -v`)]. 위 두 줄은 vision보다 먼저 확인할 때 씁니다
 - Pi 5 유선 (11/4~): 공유기 LAN에 꽂고 Wi-Fi를 끈 뒤(`connmanctl disable wifi`), 유선을 Wi-Fi 때 쓰던 주소로 고정했습니다. 그래서 `$PI5`는 그대로입니다. Wi-Fi를 켠 채 유선을 꽂으면 Pi 4로 가는 길이 Wi-Fi로 남습니다. 재부팅 뒤에도 유지됩니다 [실측 11/4, `docs/hardware-facts.md` §11, #215]. 두 연결 설정이 같은 주소라 유선이 꽂힌 채로 Wi-Fi를 켜지 않습니다. 되돌리는 순서와 케이블이 빠졌을 때는 `inbox/김병직/2026-10-19-demo-operations-checklist.md` 3.2절 · 5장 I를 봅니다. 위 Wi-Fi 절전·미러링 줄은 Wi-Fi를 다시 켤 때를 위해 남깁니다
 - 되돌리기: `echo reset > /sys/kernel/debug/dri/0/HDMI-A-1/edid_override` 뒤 window-manager 재시작
-- 터치 USB는 **외부 전원 USB 허브**를 거쳐 연결합니다. Pi 5에 직결하면 USB 과전류로 카메라·마이크까지 끊깁니다 [실측 9/20·10/23, `docs/hardware-facts.md` §8]
+- 터치 USB와 카메라는 Pi 5에 **따로 꽂은 USB 허브 `1a40:0101`**을 거쳐 연결합니다(전시 12/9 – 12/11 실제 배선, Genesys 허브는 쓰지 않음) [실측 12/9 – 12/11 Pi 5 `lsusb` · 문서 수현 12/14 진술, `inbox/이수현/2026-12-14-exhibition-log-review.md` 「오픈 · 마감」, #286]. 9/20 Pi 5 `HC died`를 없앤 허브도 `1a40:0101`이었습니다 [실측 9/20, `inbox/정정인/2026-09-20-pi5-display-troubleshooting.md`]. 터치를 허브 없이 Pi 5 포트에 꽂은 9/20 · 10/23에는 USB 컨트롤러가 멈추거나(`HC died`) 과전류로 카메라 · 마이크까지 끊겼습니다 [실측 9/20 · 10/23, `docs/hardware-facts.md` §8]. 12/7 Genesys 허브가 끊겨(`error -71`) 21:10:55에 터치를 Pi 5 쪽으로 옮겼고(PM 결정 12/8 「직결」), 12/8 15:54까지 약 19시간 `over-current` · `HC died` 0건이었습니다 [실측 12/7 – 12/8 수현, `docs/hardware-facts.md` §8]. 이때도 `1a40:0101` 허브를 거쳤는지는 확인할 수 없습니다 — 12/8 15:54 `lsusb`는 수현 Slack(12/8 16:15) 요약만 있고 원문이 없으며, 마스터 PC 백업도 없고 기기는 12/16에 분해했습니다 [문서 수현 12/17 · PM 2026-12-17]. Pi 5를 켠 뒤 1분 동안 USB 오류를 보고, 한 줄이라도 나오면 PM에게 알립니다(체크리스트 4.1)
+
+## Pi 5 앱 자동 재실행 (PM 승인 12/7)
+
+ATLAS 창 관리자는 화면 **아래 가장자리에서 위로** 쓸어 올리면 앞에 뜬 앱을 닫고 홈을 띄웁니다. 끄는 설정이 없습니다(`/usr/share/weston/weston.ini`, 입력 모듈 `atlas-input.so`, `com.atlas.WindowManager1` D-Bus 어디에도 옵션 없음) [실측 12/7 Pi 5]. 그래서 앱이 닫히면 다시 켜는 감시 스크립트를 둡니다.
+
+| 파일 | Pi 5 경로 | sha256 |
+|---|---|---|
+| [`pi5/hoodseek-app-keepalive.sh`](pi5/hoodseek-app-keepalive.sh) | `/data/hoodseek/bin/hoodseek-app-keepalive.sh` | `7c66b19ae59c2cb06bcad4927b8ed69e1ec806378dcf2f8a7401e9b460e75dc5` |
+| [`systemd/hoodseek-app-keepalive.service`](systemd/hoodseek-app-keepalive.service) | `/data/share/usr/lib/systemd/system/hoodseek-app-keepalive.service` | `bb7f165440d7509080b67fa8a7958c70cfefa2b6500018010c479537af7d88ba` |
+| 멈춤 파일 | `/data/hoodseek/keepalive/pause` | 있으면 다시 켜지 않음 |
+| 기록 | `/data/hoodseek/keepalive/relaunch.log` | 다시 켠 시각 · 원인(`swipe`/`other`) |
+
+```bash
+# Pi 5 부팅 뒤: 앱을 띄운 다음 (다른 노드와 순서 무관)
+# 먼저 남은 멈춤 파일 확인 — 기대: 아무것도 안 나옴. 나오면 내용(auto: … 이면 연달아 꺼진 원인)을 보고 지운 뒤 켠다
+ssh root@$PI5 'test -e /data/hoodseek/keepalive/pause && cat /data/hoodseek/keepalive/pause'
+ssh root@$PI5 'systemctl daemon-reload && systemctl start hoodseek-app-keepalive; systemctl is-active hoodseek-app-keepalive'
+# 하루 끝 기록: 오늘 다시 켠 횟수(스와이프 · 그 밖)
+ssh root@$PI5 'f=/data/hoodseek/keepalive/relaunch.log; d=$(date +%F); grep -c "^$d .*relaunch cause=swipe" $f; grep -c "^$d .*relaunch cause=other" $f; tail -n 5 $f'
+# ⚠ 앱을 일부러 끄는 절차(재설치 · 되돌리기 · 앱 파일 바꾸기 · snoozed_at 지우기)는 멈춤 파일부터
+ssh root@$PI5 'touch /data/hoodseek/keepalive/pause'
+#   … 작업 …
+ssh root@$PI5 'rm /data/hoodseek/keepalive/pause'   # 앱이 꺼져 있으면 1초 안에 다시 켬
+```
+
+- 동작: 1초마다 앱 관리자 상태를 보고 `Stopped`일 때만 `Start`를 보냅니다. 닫힌 원인은 직전 5초 저널에 창 관리자 `Close foreground app com.atlas.app.hood_seek`가 있으면 `swipe`, 없으면 `other`입니다. **관람객 스와이프(`swipe`)는 몇 번이든 다시 켭니다.** `other`로 60초 안에 3번 다시 켰는데 또 닫히면 멈춤 파일을 스스로 만들고 멈춥니다(`auto: …` 내용). 켜지자마자 꺼지는 빌드에서 기동음이 반복되지 않게 하려는 것입니다. 원인을 보고 멈춤 파일을 지우면 다시 감시합니다.
+- 실제 스와이프 [실측 12/7 22:38 Pi 5, 손으로 아래→위]: `Close foreground app com.atlas.app.hood_seek` 22:38:36.145 → `hidden -> active` 22:38:36.939 약 0.8초, `relaunch.log` `cause=swipe`. 기기 journalctl은 systemd 255이며 `--since -5s`를 받습니다.
+- 스와이프 제외 확인 [로컬 12/7 22:44, 가짜 `busctl`·`journalctl`]: 스와이프 4번(약 7초 간격) 모두 `relaunch cause=swipe other=0/60s`, 이어서 `other` 4번에서 3번 다시 켠 뒤 `limit: 3 relaunches (cause=other) within 60s, created pause file`.
+- 시험 [실측 12/7 22:26~22:27 Pi 5, 앱 관리자 `Stop`으로 닫음]: 닫힘(`App Stop` 22:27:09.880) → 다시 화면에 뜸(`hidden -> active` 22:27:10.873) 약 1.0초. 멈춤 파일이 있는 6초 동안 `Stopped` 유지, 지우자 다시 켬. 1분에 3번 다시 켠 뒤 4번째 닫힘에서 `limit: 3 relaunches within 60s, created pause file`(이때는 모두 `Stop`이라 `other`). 매번 앱 프로세스 1개, Pi 5 → Pi 4 `:7420` 연결 3개(vision · voice · 앱).
+- 가장자리 판정 [실측 12/7 22:20 Pi 5, 창 관리자 `Touch start edge`]: 아래 `y=1077`은 가장자리, `y=1017`은 아님. 오른쪽 `x=1895`는 가장자리. 그래서 판정 폭은 25~63 px 사이입니다(정확한 값 미확인). 위 · 왼쪽 · 오른쪽 스와이프는 감지만 되고 앱을 닫지 않았으며, 가장자리에서 시작한 터치도 앱에 전달됐습니다(`Touch down … of app 'com.atlas.app.hood_seek'`). 앱 하단 내비는 1080 px 중 `y=944~1032`이고 맨 아래 48 px는 버튼이 없는 여백입니다(`dashboard_screen.dart` `EdgeInsets.all(48)` · 내비 높이 88). 화면 하단을 가릴 때 이 여백 안에서 시험합니다.
+- 재부팅하면 자동으로 뜨지 않습니다(다른 유닛과 같음).
+
+## Pi 4 네트워크 — 유선 고정
+
+> **합의(12/3):** 지금까지는 Pi 5만 유선이고 Pi 4는 Wi-Fi였습니다(11/4 병직 결정, `inbox/김병직/2026-10-19-demo-operations-checklist.md` 3.1절). 아래는 12/2에 기기에 먼저 적용한 뒤 올리는 제안입니다. PM은 전시를 「두 Pi 모두 유선」으로 정했고([PM #252 리뷰 12/2](https://github.com/lambdaramji/HOOD-SEEK/pull/252#pullrequestreview-6149528606)), 정인도 자기 방식(인터넷 없는 공유기에 두 Pi)과 결론이 같다며 이 PR로 가기로 했습니다([정인 #252 댓글](https://github.com/lambdaramji/HOOD-SEEK/pull/252#issuecomment-7359754876)). PM과 정인이 12/3에 승인해 병합했습니다([PM #252 승인](https://github.com/lambdaramji/HOOD-SEEK/pull/252#pullrequestreview-6170174836)).
+
+작성: 이수현, 2026-12-02. 시각은 기기 시계(KST) 기준입니다.
+
+### 문제 — Pi 4는 꺼지지 않았고 Wi-Fi만 못 돌아왔다
+
+공유기 쪽이 약 1분 끊긴 세 번 모두 Pi 4만 저절로 돌아온 기록이 없습니다. 세 번 가운데 12/1 21:05는 정인이 공유기를 껐다 켠 시험(12/1 PM 부탁)이고, 저절로 끊긴 것은 12/1 11:37 · 12/2 10:39 두 번입니다 [실측 2026-12-02: Pi 5 `dmesg -T`, 마스터 PC `journalctl`, Pi 5 앱 기록 DB `events`].
+
+| Pi 5 유선 링크 끊김 → 복귀 | 마스터 PC Wi-Fi 끊김 | 앱 「연결 끊김」 | 앱 「다시 연결됨」 |
+|---|---|---|---|
+| 12/1 11:37:09 → 11:38:00 | 11:37:08 | 11:37:09 | 19:25:05 |
+| 12/1 21:05:38 → 21:06:40 (정인 공유기 껐다 켜기 시험) | 21:05:39 | 21:05:40 | 21:20:12 |
+| 12/2 10:39:10 → 10:40:03 | 10:39:10 | 10:39:11 | 19:43:12 (아래 조치 뒤) |
+
+- **Pi 4와 Core는 계속 켜져 있었다** [실측 2026-12-02 19:40, Pi 4]: `uptime` `up 1 day, 15 min`, Core `NRestarts=0`. 판정 CSV에 2 s 넘는 공백이 이번 부팅 0(19:47 기준 175534줄, 최대 간격 505 ms, 10:38:20~10:41:40에 400줄), 앞 부팅(11/30 22:29~12/1 19:23, 150493줄) 0.
+- 저전압 알람 `in0_lcrit_alarm` 0, `dmesg` 전압 경고 0건, SoC `35537`(밀리도) [실측 같음].
+- Wi-Fi는 `AutoConnect=true`·`Power save: off`인데 `Not connected`, connman 목록에 Wi-Fi 없음, 스캔 캐시 빈 줄, 남은 저널(18:55~)에 Wi-Fi 재접속 시도 0줄 [실측 같음]. 12/1 21:05 시험에서도 공유기가 다시 켜진 뒤(정인 Mac 핑 감시: 21:05:41 전부 응답 없음 → 21:07:12 공유기 · Pi 5 응답) Pi 4는 15분 동안 돌아오지 않았고, 정인이 Pi 4에서 `connmanctl scan wifi`를 돌린 직후 붙었다(21:20:10 실행 → 21:20:12 응답) [실측 12/1 정인 — Mac 핑 감시 · Pi 4 명령, 위 정인 #252 댓글]. 곧 **공유기가 다시 켜져도 Pi 4 Wi-Fi는 저절로 재검색하지 않는다.** 왜 멈추는지는 미확인이고, 10:39 무렵 저널은 이미 밀려나 보지 못함.
+- 12/1 19:25 복귀는 재부팅(커널 시작 19:24) 직후 [실측 Pi 4 `dmesg -T`], 21:20 복귀는 위 수동 재검색 [실측 12/1 정인]. 이 문서 첫 판(`1cb28bd`)은 21:20 복귀를 「랜선이 꽂혀 있던 21:19:05~21:21:31 사이, 사람이 조치」로 추정했으나 랜선 때문이 아니었다([정인 #252 댓글](https://github.com/lambdaramji/HOOD-SEEK/pull/252#issuecomment-7359754876)).
+- 공유기가 왜 끊기는지: 저절로 끊긴 두 번(12/1 11:37 · 12/2 10:39)은 **공유기 자체 재시작**으로 봄. 끊기기 직전 공유기가 단말에 deauth(Reason 90)를 보냈고 그날 관리 화면 로그인은 없었으며, 사람이 전원을 끈 세 번(11/4 · 12/1 21:05 · 12/3)은 deauth가 없었음 [실측 2026-12-04: 공유기 시스템 로그, 마스터 PC `journalctl`]. 관리 화면에 예약 재시작 메뉴는 없고 펌웨어는 자동 업데이트됨(끄는 설정 없음), 같은 멀티탭에 큰 전력 기기 없음 [실측 2026-12-04]. U+ 자동 펌웨어 업데이트가 가장 유력 [추정 — 확인: U+ 고객센터에 그 시각 업데이트 내역 문의]. 근거는 `inbox/이수현/2026-12-04-booth-router-reboot.md`.
+
+### 제안 — Pi 4도 Pi 5처럼 유선 고정
+
+Pi 4를 공유기 LAN에 꽂고 Wi-Fi를 끈 뒤, 유선을 Wi-Fi 때 쓰던 주소로 고정합니다. 주소가 같아 앱·vision·음성 설정은 그대로입니다. BRD 네트워크 요구(「Pi 4↔Pi 5 유선 직결 또는 같은 LAN, 고정 IP」)와 R-12 대응(「유선 직결, 고정 IP」)에도 맞습니다 [문서: `docs/2026-10-19-brd-v0.1.md`].
+
+```sh
+# Pi 4에서. 적용하는 순간 유선의 옛 주소 접속은 끊긴다. 랜선은 계속 꽂아 둔다
+connmanctl disable wifi
+connmanctl config ethernet_<Pi4 유선 MAC>_cable --ipv4 manual <Pi4> 255.255.255.0 <공유기>
+```
+
+적용 결과 [실측 2026-12-02 19:43, Pi 4·Pi 5]: Wi-Fi `Powered = False`, 유선 `IPv4.method=manual`, Core 재시작 없이 19:43:12 `hello (vision)`·`hello (ui)`·`hello (voice)`, 앱 「다시 연결됨」. 이어서 반려동물 잠금 동작 확인(19:43:18 앱 기록 「반려동물 잠금 작동」, 이수현 현장 확인).
+
+되돌리기(아직 시험하지 않음) — 첫 명령에서 접속이 끊겨도 이어지게 한 줄로 실행합니다. `iw dev wlan0 link`가 `Connected to`인 것을 본 **뒤에** 랜선을 뽑습니다.
+
+```sh
+nohup sh -c 'connmanctl config ethernet_<Pi4 유선 MAC>_cable --ipv4 dhcp; sleep 5; connmanctl enable wifi' >/tmp/wifi-back.log 2>&1 &
+```
+
+| 남은 확인 | 확인 방법 |
+|---|---|
+| 공유기가 다시 끊겨도 Pi 4가 저절로 돌아오는지 | **확인함 — 유선으로 저절로 돌아옴.** Wi-Fi일 때는 12/1 21:05 시험에서 안 돌아옴(위). 유선으로는 12/3 공유기 콘센트를 약 10초 뺐다 꽂자 손대지 않고 1분 18초 만에 Core에 세 연결이 다시 붙음: 21:32:04 Pi 5 `Link is Down` → 21:32:06 앱 「연결 끊김」 → 21:33:01 Pi 5 · 21:33:04 Pi 4 `Link is Up` → 21:33:22 Core `[tcp] … hello (ui)` · `hello (voice)` · `hello (vision)`, 앱 「다시 연결됨」. Pi 4 CSV `vision_fresh=0`은 21:32:05~21:33:23. Core `NRestarts=0`, 판정 CSV `gaps>2s 0 max_gap_ms 505`, `eth0` 고정 주소 · Wi-Fi `Powered = False` 유지 [실측 2026-12-03 21:30~21:34, 이수현 — Pi 5 · 마스터 PC 1초 ping 감시, 두 Pi `dmesg -T`, Pi 4 Core 저널, Pi 5 앱 `events` 3152 · 3153, [#252 댓글](https://github.com/lambdaramji/HOOD-SEEK/pull/252#issuecomment-7378568403)]. 공유기가 내려간 약 1분의 「연결 끊김」은 유선이어도 남음. Pi 4 링크가 Pi 5보다 22초 늦게 끊기고(21:32:26) 한 번 붙었다 떨어진 것, 링크가 붙고 응답까지 18초 걸린 것은 이유 미확인 [추정: 공유기 내부 스위치 초기화 — 확인: 다시 시험하며 Pi 4에서도 공유기 ping 감시] |
+| 재부팅 뒤에도 유선 주소가 유지되는지 | **확인함(12/4) — Pi 4도 유지됨.** 재부팅 전 두 Pi 모두 `IPv4.Configuration = [ Method=manual, … ]`, 설정 파일 `/var/lib/connman/ethernet_<MAC>_cable/settings`에 `IPv4.method=manual`, 저장 위치 `/dev/mmcblk0p5 on /var type ext4 (rw,relatime)`(디스크, tmpfs 아님). Pi 4 `reboot` 21:56:36 → 마스터 PC 1초 ping 21:56:41 끊김 → 21:57:14 원래 주소로 응답. 재부팅 뒤 `IPv4.Configuration = [ Method=manual, … ]`, `ifconfig eth0` 원래 주소, Wi-Fi `Powered = False`. Core는 예상대로 `inactive`라 체크리스트 3.2절대로 시계를 맞추고(재부팅 직후 Pi 4 21:57:04 대 마스터 PC 21:57:29) 손으로 기동 → 21:57:29 `Started` → 21:57:30 `hello (ui)` · `hello (voice)` · `hello (vision)`. `[uart:fan]` · `[uart:cook]` 첫 명령 `ERR invalid-command` 뒤 같은 초에 `ack=true`(10/20 기록과 같음). Core · profile sha256 앞 16자 재부팅 전후 같음 [실측 2026-12-04 21:54~21:58, 이수현 — 두 Pi `connmanctl` · `df` · `mount`, Pi 4 `ifconfig eth0` · `connmanctl technologies` · `journalctl -u hoodseek-safety-core -b` · `sha256sum`]. 재부팅 전 저널은 `/data/hoodseek/log/pi4-journal-1204-2154.txt`(메모리 한도로 21:03:43부터만 남아 있었음) |
+| 공유기 대역이 다르거나 스위치만 있을 때 두 Pi가 통신하는지 | **해당 없음** — 전시는 우리 공유기(같은 대역)이고 스위치는 쓰지 않음(PM 결정 12/7). 스위치 구성은 해 보지 않음 |
+| 스위치로 하루 돌려 끊김이 있는지 | **해 보지 않음** — 스위치를 쓰지 않음(PM 결정 12/7), 예비 스위치도 없음. 같은 방법(Core `[tcp]` 끊김과 앱 「연결 끊김」, 앱은 아래 「재현 방법」의 `events` 조회)으로 공유기 WAN 비움 66시간을 셈(아래 행) |
+| 공유기가 끊기는 원인 (정인) | **시스템 로그 · 자동 재시작 설정 · 멀티탭 확인함(12/4)** — 공유기 자체 재시작, 전원 아님(위 「공유기가 왜 끊기는지」). 자동 업데이트는 끌 수 없어 WAN이 꽂혀 있으면 전시 중에도 약 1분 끊길 수 있음. **WAN을 뺀 채 66시간 무인 운영함(12/4 23:14 ~ 12/7 17:38)** — 공유기 로그 `2000 01 01` 0줄, 두 Pi `router down` · `carrier=0` · 상대 Pi 끊김 0줄, Core `NRestarts=0` · `[tcp]` 끊김 0줄, vision · voice 재시작 0, 앱 「연결 끊김」 0건 [실측, [조사 문서 §4-1](../inbox/이수현/2026-12-04-booth-router-reboot.md)]. 다만 이 공유기는 평소에도 재시작이 드물어(로그 10개월에 재부팅 24번) 「WAN을 빼면 재시작이 없다」까지는 확정하지 못함. **전시는 이 상태(WAN 비움)로 운영함(PM 결정 12/7).** 66시간은 공유기 무선을 켠 채였음 [문서 재범 #271 리뷰 12/7]. 전시는 무선도 끄기로 했으나(PM 결정 12/7) 실제로는 사흘 동안 켜 두었음 — 마스터 PC가 Wi-Fi로 붙음 [문서 수현 12/14 진술, #286 · D-073]. U+ 문의는 하지 않음(PM #260 리뷰). 원인은 위 [추정]으로 둠. WAN을 빼므로 전시 운영을 막지 않음. |
+
+### 전시 네트워크 구성
+
+따로 표시하지 않은 내용은 PM 결정 · 요청입니다([PM #252 리뷰 12/2](https://github.com/lambdaramji/HOOD-SEEK/pull/252#pullrequestreview-6149528606)). 장비는 **우리 공유기 — WAN 비움 · 무선 끔 · LAN 포트만**으로 정했습니다(PM 결정 12/7). 두 Pi를 이 공유기에 유선으로 물리고 WAN을 뺀 채 66시간 돌렸습니다(무선은 켠 채, 위 「남은 확인」 마지막 행, [#269 §4-1](../inbox/이수현/2026-12-04-booth-router-reboot.md)). 무선을 끈 상태와 모니터링 Mac 유선 연결은 해 보지 않았습니다. 전시 사흘(12/9 ~ 12/11)에도 무선은 켜 두었고, 부스 마스터 PC가 Wi-Fi로 붙었습니다 [문서 수현 12/14 진술, #286 · D-073 ①].
+
+- **두 Pi 모두 유선입니다.** 전시장은 2.4/5 GHz가 붐비고, Pi 4 Wi-Fi는 공유기가 한 번 끊긴 뒤 스스로 돌아오지 못했습니다(12/2 9시간).
+- **와이파이 도시락(전시 측 제공, 부스당 1대)은 인터넷 전용입니다. Pi LAN에 연결하지 않습니다.** 시스템은 인터넷이 필요 없고, 핫스팟은 유선이 없고 배터리 · 발열로 꺼지거나 기기끼리 통신을 막을 수 있습니다. 인터넷이 없으면 Pi 시계는 저절로 맞지 않으므로 부팅 뒤 PC에서 맞추는 절차는 그대로입니다 [문서 운영 체크리스트 3.2절].
+- **Pi LAN:** Pi 4 · Pi 5 · 모니터링 Mac을 모두 유선으로 **하나의 장비**에 꽂습니다. 두 Pi는 이미 고정 주소라 DHCP가 필요 없고, Mac만 고정 주소로 둡니다.
+
+| 장비 | 쓰는 법 | 근거 · 남는 위험 |
+|---|---|---|
+| 우리 공유기 (PM 결정 12/7) | WAN 비움 · 무선 끔 · LAN 포트만 사용 | WAN을 뺀 66시간 공유기 재시작 0회, Pi끼리 끊김 0 [실측, #269 §4-1]. 확정은 아님(위 「남은 확인」 마지막 행). 공유기가 재시작하면 유선도 그동안 끊기고 약 1분 18초 뒤 저절로 다시 붙음(12/3 시험). 전시 사흘 동안 무선은 끄지 않고 켜 두었음(D-073 ①, #286) |
+| ~~스위치~~ | 쓰지 않음 | 쓸 수 있는 스위치가 없음(정인 12/7). 해 보지 않음 |
+
+Mac 설정 [추정 — 확인: 장비에 꽂고 아래 명령]: 유선을 수동 주소 `<Mac>` · `255.255.255.0`, 라우터는 빈칸으로 둡니다. `<Mac>`은 두 Pi · 공유기와 겹치지 않는 같은 대역 주소이고, 공유기를 쓰면 DHCP가 나눠 주는 범위도 피합니다.
+
+```sh
+# Mac에서
+tailscale set --accept-routes=false    # 11/6 운영 PC에서 직접 연결보다 먼저 잡힘
+ifconfig | grep 'inet '                # 유선과 도시락(Wi-Fi)의 주소 대역이 다른지
+route -n get <Pi4> | grep interface    # 유선 인터페이스여야 한다
+route -n get <Pi5> | grep interface
+```
+
+- **Mac을 Pi LAN(유선)과 도시락(Wi-Fi)에 같이 붙일 때는 현장에서 도시락 주소 대역부터 확인합니다.** Pi LAN과 같으면 모니터링 중에는 도시락에 붙이지 않습니다.
+- **Tailscale `accept-routes`는 끕니다.** 11/6 운영 PC에서 이 경로가 로컬 LAN보다 먼저 잡혔습니다 [문서 `docs/2026-11-06-demo-scenario-live.md` §6.2 「운영 PC 접속」, 실측은 운영 PC]. Mac에서도 같은지는 미확인 [추정 — 확인: 위 `route -n get`].
+- **예비:** 예비 네트워크 장비는 없습니다. 공유기가 다시 켜지지 않으면 두 Pi를 랜선으로 바로 잇습니다. Pi 5에 꽂힌 선을 Pi 5 쪽에서 뽑고(Pi 5는 랜 포트가 하나), Pi 4 랜선의 공유기 쪽 끝을 그 자리에 꽂습니다. 링크가 올라오고 1.5초 안에 Core에 세 연결(ui · voice · vision)이 다시 붙었습니다 [실측 12/8 15:31 수현]. 공유기가 돌아오면 Pi 5에서 Pi 4 선을 빼 공유기에 다시 꽂고, Pi 5 선을 Pi 5에 다시 꽂습니다. 두 Pi가 이미 켜져 있을 때만 됩니다. 서비스가 부팅 때 저절로 뜨지 않아서(#46), 직결한 채 껐다 켜면 PC가 필요합니다. 랜선은 양쪽 끝을 테이프로 고정합니다(PM 결정 12/8).
+
+### 이전 문서에서 고칠 곳
+
+절 번호만 적은 행은 `inbox/김병직/2026-10-19-demo-operations-checklist.md`이고, 병직 담당이라 이 절에서 고치지 않습니다.
+
+| 절 | 지금 | 고칠 내용 |
+|---|---|---|
+| 3.1 | 「Pi 4는 Wi-Fi 그대로다」 | Pi 4도 유선 · Wi-Fi 끔 · 원래 주소 고정 |
+| 3.1 | 「이 공유기에는 두 Pi와 Tailscale 마스터 PC(수현 노트북)만 붙인다」, 운영 PC · 정인 Mac은 마스터 PC를 거침 | 전시: Pi 4 · Pi 5 · 모니터링 Mac을 장비 하나에 유선으로. 모니터링 Mac은 마스터 PC를 거치지 않음 |
+| 3.1 | 「`accept-routes`가 켜져 있으면 … 마스터 PC가 켜져 있으면 그대로 쓴다」(10/23) | 전시: `accept-routes` 끔 |
+| 3.1 | 「Pi 5 LAN 케이블을 양쪽 끝에서 테이프로 고정」, 여분 케이블(11/6) | 전시: 세 대의 랜선 모두 고정. 예비 네트워크 장비는 없음, 공유기가 다시 켜지지 않으면 두 Pi 직결(12/8 시험 통과)(PM 결정 12/7 · 12/8) |
+| 3.2 | 「공유기 → Pi 4 → Pi 5 순서로 켠다」 | 전시도 우리 공유기(WAN 비움, 무선은 끄기로 했으나 켜 둠 — D-073 ①)라 순서는 그대로. 이 순서의 이유였던 Pi 4 Wi-Fi 거절은 유선에는 해당하지 않음 |
+| `docs/hardware-facts.md` 「대체된 값」 두 보드 네트워크 | 「Pi 4는 Wi-Fi 고정 주소」 | Pi 4도 12/2부터 유선 · Wi-Fi 끔 · 원래 주소 고정 — **반영함(#260)**, §11에 12/2 · 12/3 행 추가 |
+| 5장 J ①② | 「5분은 기다린다」 → Pi 4 전원을 껐다 켬 | Pi 4가 Wi-Fi일 때: 오래 기다려도 안 돌아올 수 있음(12/2 9시간). **전원을 끄기 전에 랜선을 꽂고 저널을 받음**(저널은 메모리라 끄면 사라짐) |
+
+### 재현 방법
+
+```sh
+# Pi 5: 공유기 쪽 끊김 시각과 앱 기록
+dmesg -T | grep 'eth0.*Link'
+sqlite3 -readonly /data/hoodseek/app/hoodseek.db "select datetime(at_ms/1000,'unixepoch','+9 hours'), text from events where text like '%연결%' order by id desc limit 10"
+# Pi 4: 꺼졌는지, Wi-Fi 상태, 판정 CSV 공백
+uptime; systemctl show hoodseek-safety-core -p NRestarts; iw dev wlan0 link; connmanctl services
+awk -F, 'NR>1&&$4>0{d=$2-p; if(p&&d>2000)g++; if(p&&d>m)m=d; p=$2; r++} END{print r, "gaps>2s", g+0, "max_gap_ms", m}' /data/hoodseek/log/<이번 부팅>.csv
+```
 
 ## 현장 보정 — 온도 경계 3개 (#65)
 

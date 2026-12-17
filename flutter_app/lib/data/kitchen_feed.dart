@@ -221,7 +221,8 @@ final List<DemoScenario> demoScenarios = [
         'last_intent': 'IND_ON',
         'value': null,
         'accepted': false,
-        'reason': 'LOCKED'
+        'reason': 'LOCKED',
+        'count': 1
       },
     ),
   ),
@@ -274,7 +275,8 @@ final List<DemoScenario> demoScenarios = [
         'last_intent': 'FAN_SET',
         'value': 2,
         'accepted': true,
-        'reason': null
+        'reason': null,
+        'count': 2
       },
     ),
   ),
@@ -322,7 +324,7 @@ CoreState _demo({
   int? releaseLeft,
 }) {
   return CoreState.fromJson({
-    'v': 3,
+    'v': 5,
     'type': 'state',
     'src': 'core',
     'seq': 1,
