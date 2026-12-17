@@ -321,9 +321,9 @@ kernel/drivers/usb/serial/pl2303.ko
 - Pi5 GPIO UART(`/dev/ttyAMA0`, GPIO14/15)는 `dtparam=uart0_console`로 콘솔이 점유 중이고, 바꾸려면 `config.txt` 수정이 필요해 사용 불가 [실측: 원본 `config.txt`].
 - **Pi5 직결 확인 — 결론 확정** [실측 2026-09-26]. USB 장치로는 열거되지만 시리얼 장치가 생기지 않음:
   ```
-  [root@atlas-video-246-raspberrypi5 ~]# lsusb
+  [root@<Pi5> ~]# lsusb
   Bus 003 Device 004: ID 1a86:7523
-  [root@atlas-video-246-raspberrypi5 ~]# ls /dev/ttyUSB*
+  [root@<Pi5> ~]# ls /dev/ttyUSB*
   ls: /dev/ttyUSB*: No such file or directory
   ```
 - 주최측 문의 (제안): ① CH340 드라이버가 포함된 이미지가 있는지 ② CP2102 보드로 교체 가능한지 ③ ESP32를 Pi와 어떻게 연결하는 것을 상정했는지.

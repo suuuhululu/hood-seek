@@ -4,7 +4,7 @@
 - 작성일: 2026-09-20
 - 상태: 해결
 - 카테고리: [test-calibration-demo](../archive/category/test-calibration-demo.md)
-- 조사 대상: Pi5(`atlas-video-246`) HDMI 출력, ATLAS 디스플레이 스택
+- 조사 대상: Pi5(`<Pi5>`) HDMI 출력, ATLAS 디스플레이 스택
 
 > 같은 날 문서: [디스플레이 2종 검증 가이드](2026-09-20-display-touch-verification.md) · [센서 임계값 재측정](2026-09-20-demo-box-threshold-measurement.md)
 
