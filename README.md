@@ -1,3 +1,30 @@
+> **이 저장소는 [lambdaramji/2026ESWContest_smart_Ro92n](https://github.com/lambdaramji/2026ESWContest_smart_Ro92n)의 fork입니다.**
+> HOOD&SEEK은 Team Ro92n 다섯 명이 함께 만든 작품이고, 원본 저장소와 README는 팀장 남현지 님이 관리합니다. 바로 아래 「내가 맡은 일」만 제가 덧붙였고, 그 밑은 원본 README 그대로입니다.
+
+## 내가 맡은 일 — 이수현 ([@suuuhululu](https://github.com/suuuhululu))
+
+음성 노드를 맡았습니다. 「하이엘지」로 시작하는 한 문장을 기기 안에서 알아듣고, 후드와 인덕션(시뮬레이터)에 대한 요청으로 바꿔 SafetyCore에 보냅니다. 실행할지는 음성 노드가 아니라 SafetyCore가 정합니다.
+
+| 한 일 | 내용 | 위치 |
+|---|---|---|
+| 음성 노드 | ReSpeaker 입력 → Silero VAD → SenseVoiceSmall 인식 → 호출어 · 대상 · 동작 분류 → TCP 송신. C++17, Raspberry Pi 5 | [`voice_node/`](voice_node/README.md) |
+| 마이크 입력 고정 | 요청한 ReSpeaker가 아닌 다른 USB 마이크에 녹음이 연결되는 문제를 찾았고, 실제 입력을 확인한 뒤에만 인식하도록 고쳤습니다 | [`voice_node/README.md`](voice_node/README.md#실제-pulseaudio-입력-확인고정) |
+| 안내 음성 · 조작음 | 결과 안내 음원, 기동 차임, 조작음. 안내 음성은 Qwen3-TTS로 합성했습니다 | [`flutter_app/assets/audio/`](flutter_app/assets/audio/) |
+| 시연 | 결선 시연의 지정 화자, 시연 영상(3분), 시연 운영(공동) | [youtu.be/PRvTln311Lc](https://youtu.be/PRvTln311Lc) |
+
+**결과**
+
+| 항목 | 수치 | 조건 |
+|---|---|---|
+| 음성 명령 | 25/25 | 필수 명령 5종 × 5회, 지정 화자 1명, 150 cm, 2026-10-26. 처음 말한 그대로 인식 · 송신 · SafetyCore 수락, 3 s 이내 |
+| 판정까지 걸린 시간 | 중앙값 1.180 s · p95 1.477 s · 최대 1.543 s | 신호 끝 → 판정 |
+| 오작동 | 실행 후보 0 | 명령이 아닌 말 36문장, 실제 주변음 315.429 s |
+| 한계 | 다른 화자 19/25(120 cm) · 18/25(150 cm) | 2026-10-25, 이전 실행본. 기준에 못 미쳐 시연은 지정 화자로 했습니다 |
+
+수치는 원본 README의 [검증 결과](#검증-결과)와 [시연 사실 정리](docs/2026-10-27-demo-facts.md)에서 가져왔습니다. 대표 PR은 [CONTRIBUTORS.md](CONTRIBUTORS.md)에 있지만, 번호가 비공개 개발 저장소 기준이라 여기서는 열리지 않습니다.
+
+---
+
 # HOOD&SEEK 🍳🔥
 
 > 제24회 임베디드SW경진대회 스마트 가전 부문 · Team Ro92n
