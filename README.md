@@ -1,72 +1,3 @@
-> **이 저장소는 [lambdaramji/2026ESWContest_smart_Ro92n](https://github.com/lambdaramji/2026ESWContest_smart_Ro92n)의 fork입니다.**
-> HOOD&SEEK은 Team Ro92n 다섯 명이 함께 만든 작품이고, 원본 저장소와 README는 팀장 남현지 님이 관리합니다. 바로 아래 「내가 맡은 일」만 제가 덧붙였고, 그 밑은 원본 README 그대로입니다.
-
-## 내가 맡은 일 — 이수현 ([@suuuhululu](https://github.com/suuuhululu))
-
-**제24회 임베디드SW경진대회 전체 대상(산업통상부 장관상)** — Team Ro92n 다섯 명, 스마트 가전 부문 출전, 2026-11-16 발표 ([공지](https://www.eswcontest.or.kr/community/notice.php?ptype=view&idx=5675&page=&code=notice))
-
-다섯 명 중 저는 음성 노드를 만들었고, 대회에 낸 시연 영상과 수상팀 전시 부스에서 나눠 준 리플렛을 만들었습니다. 전시 기간에는 부스 운영도 했습니다.
-
-### 음성 노드
-
-「하이엘지」로 시작하는 한 문장을 기기 안에서 알아듣고, 후드와 인덕션(시뮬레이터)에 대한 요청으로 바꿔 SafetyCore에 보냅니다. 실행할지는 음성 노드가 아니라 SafetyCore가 정합니다.
-
-| 한 일 | 내용 | 위치 |
-|---|---|---|
-| 음성 노드 | ReSpeaker 입력 → Silero VAD → SenseVoiceSmall 인식 → 호출어 · 대상 · 동작 분류 → TCP 송신. C++17, Raspberry Pi 5 | [`voice_node/`](voice_node/README.md) |
-| 마이크 입력 고정 | 요청한 ReSpeaker가 아닌 다른 USB 마이크에 녹음이 연결되는 문제를 찾았고, 실제 입력을 확인한 뒤에만 인식하도록 고쳤습니다 | [`voice_node/README.md`](voice_node/README.md#실제-pulseaudio-입력-확인고정) |
-| 안내 음성 · 조작음 | 결과 안내 음원, 기동 차임, 조작음. 안내 음성은 Qwen3-TTS로 합성했습니다 | [`flutter_app/assets/audio/`](flutter_app/assets/audio/) |
-
-| 결과 | 수치 | 조건 |
-|---|---|---|
-| 음성 명령 | 25/25 | 필수 명령 5종 × 5회, 지정 화자 1명, 150 cm, 2026-10-26. 처음 말한 그대로 인식 · 송신 · SafetyCore 수락, 3 s 이내 |
-| 판정까지 걸린 시간 | 중앙값 1.180 s · p95 1.477 s · 최대 1.543 s | 신호 끝 → 판정 |
-| 오작동 | 실행 후보 0 | 명령이 아닌 말 36문장, 실제 주변음 315.429 s |
-| 한계 | 다른 화자 19/25(120 cm) · 18/25(150 cm) | 2026-10-25, 이전 실행본. 기준에 못 미쳐 시연은 지정 화자로 했습니다 |
-
-수치는 원본 README의 [검증 결과](#검증-결과)와 [시연 사실 정리](docs/2026-10-27-demo-facts.md)에서 가져왔습니다. 대표 PR은 [CONTRIBUTORS.md](CONTRIBUTORS.md)에 있지만, 번호가 비공개 개발 저장소 기준이라 여기서는 열리지 않습니다.
-
-### 시연 영상
-
-대회에 낸 시연 영상(3분)을 만들었습니다. 촬영을 제가 했고, 촬영하는 동안 음성 명령 화자와 화면 밖 조작(고양이 인형 넣고 빼기, 판단 보드 전원 끄기)도 같이 했습니다. 11/6 결선 현장 시연에서도 지정 화자였습니다.
-
-**[시연 영상 보기 (3분)](https://youtu.be/PRvTln311Lc)**
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/assets/03-fire-lock.gif" width="400" alt="온도가 오르고 연기가 겹치자 화재 위험을 감지해 인덕션(시뮬레이터)을 끄고 잠그는 장면"><br>화재 위험 감지 → 차단 · 잠금 (5배속)</td>
-    <td align="center"><img src="docs/assets/05-pet-lock.gif" width="400" alt="사람이 없을 때 고양이를 감지해 인덕션(시뮬레이터)을 잠그고 파란 LED를 켜는 장면"><br>사람이 없을 때 고양이 감지 → 잠금 (3배속)</td>
-  </tr>
-</table>
-
-두 장면은 시연 영상의 촬영 원본에서 잘라 낸 것입니다.
-
-### 전시 부스 리플렛
-
-수상팀 전시(2026 코리아 테크 페스티벌, 12/9 ~ 12/11) 부스에서 나눠 준 리플렛을 만들었습니다. A4 가로 3단 접지이고, 재단 여백 3 mm와 재단 표시를 넣은 인쇄 파일까지 준비했습니다.
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/assets/2026-12-09-booth-leaflet-inside.jpg" width="400" alt="부스 리플렛 목업: 접은 표지와 펼친 안쪽면(Why · Features · Safety)"><br>접은 표지 · 안쪽면</td>
-    <td align="center"><img src="docs/assets/2026-12-09-booth-leaflet-outside.jpg" width="400" alt="부스 리플렛 목업: 펼친 바깥면(음성 명령 · 만든 사람들 · 표지)"><br>바깥면</td>
-  </tr>
-</table>
-
-[인쇄 파일 PDF](docs/assets/2026-12-09-booth-leaflet.pdf)
-
-### 전시 부스 운영
-
-전시 전에 부스 기기를 시험하고 세팅했고, 전시 기간에는 매일 기기를 켜고 끄는 일을 스크립트로 만들어 썼습니다.
-
-| 한 일 | 내용 | 위치 |
-|---|---|---|
-| 오픈 · 마감 스크립트 | 부스 마스터 PC에서 두 Pi를 켜고 끄고, 올라간 판을 검사합니다. 12/9에 만들어 12/10 · 12/11 오픈과 12/9 · 12/10 마감에 썼습니다 | [`deploy/booth/`](deploy/booth/README.md) |
-| 전시 세팅 | 12/8에 앱 · SafetyCore · 음성 노드를 기기에 올리고 시험한 결과를 적었습니다 | [세팅 결과](inbox/이수현/2026-12-08-booth-setup-results.md) |
-| 부스 음성 시험 | 웅성거리는 잡음을 틀어 놓고 30 cm에서 명령 7종을 3바퀴 말했습니다. 말한 횟수 21 = 음성 노드 송신 21 = SafetyCore 처리 21, 중복 · 누락 · 오실행 0 (12/2, 사무실) | [기기 시험](inbox/이수현/2026-12-02-booth-device-test.md) |
-| 공유기 재부팅 조사 | 부스 공유기가 세 번 재부팅된 원인을 공유기와 노트북 로그로 조사했습니다 | [조사 기록](inbox/이수현/2026-12-04-booth-router-reboot.md) |
-
----
-
 # HOOD&SEEK 🍳🔥
 
 > 제24회 임베디드SW경진대회 스마트 가전 부문 · Team Ro92n
@@ -116,6 +47,47 @@
 6. **위험 확인과 복구** — 「위험 확인」 없이는 잠금이 풀리지 않고, 확인한 뒤 다시 쓸 수 있는 상태로 돌아옵니다. → [목업](docs/ui-mockup/v1/AckWait.html) · [복구](docs/ui-mockup/v1/Recovered.html)
 
 중불([목업](docs/ui-mockup/v1/Caution.html)), 자리 비움([목업](docs/ui-mockup/v1/Absent.html)), 짧은 이탈, 통신 끊김([목업](docs/ui-mockup/v1/Disconnected.html)), Pi 4 전원 차단 fail-safe, 사용자 잠금, 기록 탭은 영상 속 장면으로 보입니다. 화면 목업 19장은 [`docs/ui-mockup/v1/index.html`](docs/ui-mockup/v1/index.html)에서 한 번에 볼 수 있습니다.
+
+## 내가 맡은 일 — 이수현 ([@suuuhululu](https://github.com/suuuhululu))
+
+팀 다섯 명 중 음성 노드를 만들었고, 위 시연 영상과 수상팀 전시 부스의 리플렛을 만들었습니다. 전시 기간에는 부스 운영도 했습니다.
+
+**음성 노드**
+
+- **음성 명령 인식** — 「하이엘지」로 시작하는 한 문장을 기기 안에서 알아듣고, 후드와 인덕션(시뮬레이터)에 대한 요청으로 바꿔 SafetyCore에 보냅니다. ReSpeaker 입력 → Silero VAD → SenseVoiceSmall 인식 → 호출어 · 대상 · 동작 분류 → TCP 송신. C++17, Raspberry Pi 5. → [`voice_node/`](voice_node/README.md)
+- **마이크 입력 고정** — 요청한 ReSpeaker가 아닌 다른 USB 마이크에 녹음이 연결되는 문제를 찾았고, 실제 입력을 확인한 뒤에만 인식하도록 고쳤습니다. → [기록](voice_node/README.md#실제-pulseaudio-입력-확인고정)
+- **안내 음성 · 조작음** — 결과 안내 음원, 기동 차임, 조작음을 만들었습니다. 안내 음성은 Qwen3-TTS로 합성했습니다. → [`flutter_app/assets/audio/`](flutter_app/assets/audio/)
+
+| 검증 항목 | 결과 | 측정 조건 |
+|---|---|---|
+| 음성 명령 | 25/25(처음 말한 그대로 인식 · 송신 · SafetyCore 수락 · 3 s 이내) | 2026-10-26, 지정 화자 1명, 150 cm, 필수 명령 5종 × 5회 |
+| 신호 끝 → 판정 | 중앙값 1.180 s · p95 1.477 s · 최대 1.543 s | 위와 같음 |
+| 오작동 | 실행 후보 0 | 명령이 아닌 말 36문장, 실제 주변음 315.429 s |
+| 다른 화자 (한계) | 19/25(120 cm) · 18/25(150 cm) | 2026-10-25, 이전 실행본. 기준에 못 미쳐 시연은 지정 화자로 했습니다 |
+
+**시연 영상**
+
+위 데모의 [시연 영상 (3분)](https://youtu.be/PRvTln311Lc)을 만들었습니다. 촬영을 제가 했고, 촬영하는 동안 음성 명령 화자와 화면 밖 조작(고양이 인형 넣고 빼기, 판단 보드 전원 끄기)도 같이 했습니다. 데모의 두 GIF도 이 촬영 원본에서 잘라 낸 것입니다. 11/6 결선 현장 시연에서도 지정 화자였습니다.
+
+**전시 부스 리플렛**
+
+수상팀 전시(2026 코리아 테크 페스티벌, 12/9 ~ 12/11) 부스에서 나눠 준 리플렛을 만들었습니다. A4 가로 3단 접지이고, 재단 여백 3 mm와 재단 표시를 넣은 인쇄 파일까지 준비했습니다. → [인쇄 파일 PDF](docs/assets/2026-12-09-booth-leaflet.pdf)
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/2026-12-09-booth-leaflet-inside.jpg" width="400" alt="부스 리플렛 목업: 접은 표지와 펼친 안쪽면(Why · Features · Safety)"><br>접은 표지 · 안쪽면</td>
+    <td align="center"><img src="docs/assets/2026-12-09-booth-leaflet-outside.jpg" width="400" alt="부스 리플렛 목업: 펼친 바깥면(음성 명령 · 만든 사람들 · 표지)"><br>바깥면</td>
+  </tr>
+</table>
+
+**전시 부스 운영**
+
+- **오픈 · 마감 스크립트** — 부스 마스터 PC에서 두 Pi를 켜고 끄고, 올라간 판을 검사합니다. 12/9에 만들어 12/10 · 12/11 오픈과 12/9 · 12/10 마감에 썼습니다. → [`deploy/booth/`](deploy/booth/README.md)
+- **전시 세팅** — 12/8에 앱 · SafetyCore · 음성 노드를 기기에 올리고 시험했습니다. → [세팅 결과](inbox/이수현/2026-12-08-booth-setup-results.md)
+- **부스 음성 시험** — 웅성거리는 잡음을 틀어 놓고 30 cm에서 명령 7종을 3바퀴 말했습니다. 말한 횟수 21 = 음성 노드 송신 21 = SafetyCore 처리 21, 중복 · 누락 · 오실행 0(12/2, 사무실). → [기기 시험](inbox/이수현/2026-12-02-booth-device-test.md)
+- **공유기 재부팅 조사** — 부스 공유기가 세 번 재부팅된 원인을 공유기와 노트북 로그로 조사했습니다. → [조사 기록](inbox/이수현/2026-12-04-booth-router-reboot.md)
+
+수치는 아래 [검증 결과](#검증-결과)와 [시연 사실 정리](docs/2026-10-27-demo-facts.md)에서 가져왔습니다. 대표 PR은 [CONTRIBUTORS.md](CONTRIBUTORS.md)에 있지만, 번호가 비공개 개발 저장소 기준이라 여기서는 열리지 않습니다.
 
 ## 왜 만들었나
 
